@@ -12,13 +12,19 @@ import { z } from 'zod';
 import { createDurableMarker } from '../campaign/journal.ts';
 import { sha256Hex } from '../contracts/campaign/digest.ts';
 import {
+  type CheckerImplementation,
+  type Connection,
   type GradeAllocation,
   GradeAllocationSchema,
   type GradeRecord,
   GradeRecordSchema,
+  type GradingInput,
   type PreparedGrade,
   PreparedGradeSchema,
+  type Recipe,
+  type Rubric,
   SafeIdSchema,
+  type SourceRef,
 } from '../contracts/grading.ts';
 import { readRegularFile } from './files.ts';
 
@@ -207,6 +213,22 @@ export function allocateGrade(
   return allocateGradeDirectory(gradesRoot, sourcePath, false);
 }
 
+/**
+ * Check an output root against every selected source before any allocation
+ * creates a directory or request marker. The retained allocator repeats this
+ * guard for each individual source; this batch-level check closes the case
+ * where an earlier allocation would otherwise mutate a later selected source.
+ */
+export function assertGradeOutputDisjoint(
+  gradesRoot: string,
+  sourcePaths: readonly string[],
+): void {
+  const output = resolve(gradesRoot);
+  for (const sourcePath of sourcePaths) {
+    assertDisjointPaths(resolve(sourcePath), output);
+  }
+}
+
 /** Allocate the private initial-run grading directory before the run publishes
  * its terminal verdict or attempt manifest. This is the only path allowed to
  * place grading storage below a retained run. */
@@ -342,6 +364,120 @@ export function freezeRequest(prepared: PreparedGrade): string {
       unlinkSync(stage);
     } catch {
       // A successful rename leaves no stage. Preserve the first failure.
+    }
+    throw error;
+  }
+}
+
+type RefusedRequestOptions = {
+  error: string;
+  source?: SourceRef | null;
+  input?: GradingInput | null;
+  rubric?: Rubric | null;
+  recipe?: Recipe | null;
+  recipePath?: string | null;
+  recipeBytes?: string;
+  implementations?: CheckerImplementation[];
+  connections?: Record<string, Connection | null>;
+};
+
+/**
+ * Freeze a refusal when preparation could not produce a complete
+ * PreparedGrade. This keeps an allocated invocation discoverable while
+ * preserving the distinction between a source whose identity was admitted
+ * and one that could not be read at all.
+ */
+export function freezeRefusedRequest(
+  rawAllocation: GradeAllocation,
+  options: RefusedRequestOptions,
+): string {
+  const allocation = allocationFromValue(rawAllocation);
+  assertRealDirectory(allocation.gradeDir, 'grade directory');
+  const path = requestPath(allocation);
+  const current = readStorageFile(path);
+  let placeholder: z.infer<typeof AllocationPlaceholderSchema>;
+  try {
+    placeholder = AllocationPlaceholderSchema.parse(JSON.parse(current));
+  } catch (error: unknown) {
+    throw new Error(
+      `request is not an allocation placeholder: ${errorMessage(error)}`,
+    );
+  }
+  if (
+    placeholder.grade_id !== allocation.gradeId ||
+    placeholder.source_path !== allocation.sourcePath
+  ) {
+    throw new Error('allocation placeholder does not match grade allocation');
+  }
+
+  const input = options.input ?? null;
+  const request = {
+    schema_version: 1 as const,
+    status: 'frozen' as const,
+    grade_id: allocation.gradeId,
+    source_path: allocation.sourcePath,
+    source: options.source ?? input?.source ?? null,
+    evidence: input
+      ? {
+          completion: input.completion,
+          sha256: input.sha256,
+          files: input.files,
+          checks: input.checks,
+          limitations: input.limitations,
+          provenance: input.provenance,
+        }
+      : {
+          completion: 'unknown' as const,
+          sha256: requestDigest(''),
+          files: [],
+          checks: [],
+          limitations: [options.error],
+          provenance: {},
+        },
+    rubric: options.rubric ?? null,
+    recipe: options.recipe ?? null,
+    recipe_path: options.recipePath ?? null,
+    recipe_bytes: options.recipeBytes ?? '',
+    implementations: options.implementations ?? [],
+    connections: options.connections ?? {},
+    error: options.error,
+  };
+  const body = `${JSON.stringify(request, null, 2)}\n`;
+  if (
+    typeof options.recipeBytes === 'string' &&
+    options.recipeBytes.length > 0
+  ) {
+    createDurableMarker(
+      join(allocation.gradeDir, 'recipe.yaml'),
+      options.recipeBytes,
+    );
+  }
+  if (options.rubric !== undefined && options.rubric !== null) {
+    createDurableMarker(
+      join(allocation.gradeDir, 'rubric.md'),
+      options.rubric.raw,
+    );
+  }
+  const stage = join(
+    allocation.gradeDir,
+    `.request.${process.pid}.${randomUUID()}.tmp`,
+  );
+  try {
+    createDurableMarker(stage, body);
+    const latest = readStorageFile(path);
+    const latestPlaceholder = AllocationPlaceholderSchema.safeParse(
+      JSON.parse(latest),
+    );
+    if (!latestPlaceholder.success) {
+      throw new Error('request is no longer an allocation placeholder');
+    }
+    renameSync(stage, path);
+    return requestDigest(body);
+  } catch (error: unknown) {
+    try {
+      unlinkSync(stage);
+    } catch {
+      // Preserve the first failure; an already-renamed stage is complete.
     }
     throw error;
   }

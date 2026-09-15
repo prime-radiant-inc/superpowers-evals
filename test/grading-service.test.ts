@@ -1,0 +1,356 @@
+import { expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { PreparedGrade } from '../src/contracts/grading.ts';
+import type { RoleRecordStore } from '../src/grading/gauntlet.ts';
+import { prepareConversationInput } from '../src/grading/input.ts';
+import { parseRubric } from '../src/grading/recipe.ts';
+import { gradeRetainedRuns, runPreparedGrade } from '../src/grading/service.ts';
+import { allocateInitialGrade } from '../src/grading/store.ts';
+import { createGradingFixture } from './grading-fixture.ts';
+
+const CLI = join(import.meta.dir, '..', 'src', 'cli', 'index.ts');
+
+const hash = (bytes: Buffer | string): string =>
+  createHash('sha256').update(bytes).digest('hex');
+
+function writeChecker(
+  fixture: ReturnType<typeof createGradingFixture>,
+  name: string,
+  source: string,
+): string {
+  const path = join(fixture.root, 'checkers', name);
+  writeFileSync(path, `#!/usr/bin/env bun\n${source}\n`, { mode: 0o755 });
+  chmodSync(path, 0o755);
+  return path;
+}
+
+function writeRecipe(
+  fixture: ReturnType<typeof createGradingFixture>,
+  name: string,
+  checker: string,
+  checks: string,
+): string {
+  const recipePath = join(fixture.root, name);
+  writeFileSync(
+    recipePath,
+    [
+      'schema_version: 1',
+      'name: service-test',
+      `rubric: ${fixture.rubricPath}`,
+      'checks:',
+      checks.replaceAll('$CHECKER', checker),
+      '',
+    ].join('\n'),
+  );
+  return recipePath;
+}
+
+function passChecker(): string {
+  return [
+    'const input = JSON.parse(await Bun.file(process.env.QUORUM_CHECK_INPUT).text());',
+    'const criteria = input.criteria.map((criterion) => ({',
+    "  criterion_id: criterion.criterion_id, verdict: 'pass',",
+    "  observation: 'Observed retained output', basis: 'Compared against retained evidence', limitations: '',",
+    "  evidence: [{ kind: 'input', path: 'output/review.txt', quote: 'Known defect identified' }],",
+    '}));',
+    'process.stdout.write(JSON.stringify({ schema_version: 1, invocation_id: input.invocation_id, check_id: input.check_id, criteria }));',
+  ].join('\n');
+}
+
+test('grades the same retained fixture twice without changing source bytes', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const before = hash(readFileSync(join(fixture.runDir, 'verdict.json')));
+    const checker = writeChecker(
+      fixture,
+      'pass.mjs',
+      ["import { appendFileSync } from 'node:fs';", passChecker()].join('\n'),
+    );
+    const recipePath = writeRecipe(
+      fixture,
+      'service-recipe.yaml',
+      checker,
+      '  - id: check-001\n    checker: $CHECKER\n    criteria: [criterion-001, criterion-002]\n    timeout_seconds: 5\n    config: {}',
+    );
+    const grades = await gradeRetainedRuns({
+      runPaths: [fixture.runDir],
+      recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: 'gauntlet',
+      signal: new AbortController().signal,
+    });
+    expect(grades).toHaveLength(1);
+    const first = grades[0];
+    expect(first?.status).toBe('completed');
+    expect(first?.summary).toBe('pass');
+    expect(first?.criteria).toHaveLength(2);
+    expect(
+      first?.criteria.every(
+        (row) => row.evidence[0]?.path === 'output/review.txt',
+      ),
+    ).toBe(true);
+
+    writeFileSync(
+      checker,
+      `#!/usr/bin/env bun\nimport { appendFileSync } from 'node:fs';\n${passChecker().replaceAll("verdict: 'pass'", "verdict: 'fail'")}\n`,
+      { mode: 0o755 },
+    );
+    chmodSync(checker, 0o755);
+    const second = (
+      await gradeRetainedRuns({
+        runPaths: [fixture.runDir],
+        recipePath,
+        gradesRoot: fixture.gradesRoot,
+        credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+        gauntletBin: 'gauntlet',
+        signal: new AbortController().signal,
+      })
+    )[0];
+    expect(second?.grade_id).not.toBe(first?.grade_id);
+    expect(second?.summary).toBe('fail');
+    expect(hash(readFileSync(join(fixture.runDir, 'verdict.json')))).toBe(
+      before,
+    );
+    expect(first?.criteria).toHaveLength(2);
+    expect(second?.criteria).toHaveLength(2);
+    expect(existsSync(join(fixture.runDir, 'setup-ran'))).toBe(false);
+    expect(existsSync(join(fixture.runDir, 'subject-ran'))).toBe(false);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('retains a supported failing check beside a timed out check and preserves not-assessed rows', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const checker = writeChecker(
+      fixture,
+      'split-pass-fail.mjs',
+      [
+        'const input = JSON.parse(await Bun.file(process.env.QUORUM_CHECK_INPUT).text());',
+        "const fail = input.check_id === 'check-fail';",
+        'const criteria = input.criteria.map((criterion) => ({',
+        "  criterion_id: criterion.criterion_id, verdict: fail ? 'fail' : 'pass',",
+        "  observation: fail ? 'Required finding is absent' : 'Observed retained output', basis: 'Compared against retained evidence', limitations: '',",
+        "  evidence: [{ kind: 'input', path: 'output/review.txt' }],",
+        '}));',
+        "if (input.check_id === 'check-timeout') { setInterval(() => {}, 1000); }",
+        'process.stdout.write(JSON.stringify({ schema_version: 1, invocation_id: input.invocation_id, check_id: input.check_id, criteria }));',
+      ].join('\n'),
+    );
+    const recipePath = writeRecipe(
+      fixture,
+      'split-recipe.yaml',
+      checker,
+      [
+        '  - id: check-fail\n    checker: $CHECKER\n    criteria: [criterion-001]\n    timeout_seconds: 5\n    config: {}',
+        '  - id: check-timeout\n    checker: $CHECKER\n    criteria: [criterion-002]\n    timeout_seconds: 0.2\n    config: {}',
+      ].join('\n'),
+    );
+    const [grade] = await gradeRetainedRuns({
+      runPaths: [fixture.runDir],
+      recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: 'gauntlet',
+      signal: new AbortController().signal,
+    });
+    expect(grade?.summary).toBe('fail');
+    expect(grade?.checks.map((check) => check.status)).toEqual([
+      'completed',
+      'timed_out',
+    ]);
+    expect(grade?.criteria).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          criterion_id: 'criterion-001',
+          verdict: 'fail',
+        }),
+        expect.objectContaining({
+          criterion_id: 'criterion-002',
+          verdict: 'not_assessed',
+        }),
+      ]),
+    );
+    const cli = spawnSync(
+      'bun',
+      [
+        CLI,
+        'grade',
+        fixture.runDir,
+        '--grader',
+        recipePath,
+        '--grades-root',
+        join(fixture.root, 'cli-grades'),
+        '--credentials-file',
+        join(fixture.root, 'missing-credentials.yaml'),
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(cli.status).toBe(2);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('initial compatibility copies settled external artifacts into its private grade', async () => {
+  const fixture = createGradingFixture();
+  const runDir = join(fixture.root, 'initial-run');
+  mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+  mkdirSync(join(runDir, 'evidence', 'output'), { recursive: true });
+  const rubricBytes = readFileSync(fixture.rubricPath, 'utf8');
+  writeFileSync(join(runDir, 'conversation-input', 'rubric.md'), rubricBytes);
+  writeFileSync(
+    join(runDir, 'evidence', 'output', 'review.txt'),
+    'Known defect identified\n',
+  );
+  writeFileSync(
+    join(runDir, 'evidence', 'index.json'),
+    JSON.stringify({ files: ['output/review.txt'] }),
+  );
+  const binary = join(fixture.root, 'fake-gauntlet.mjs');
+  writeFileSync(
+    binary,
+    `#!/usr/bin/env bun
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+const command = process.argv[2];
+if (command === 'assess-contract') {
+  process.stdout.write(JSON.stringify({ schema_version: 1, structured_criteria: true }));
+  process.exit(0);
+}
+if (command !== 'assess') process.exit(2);
+const args = process.argv.slice(3);
+const output = args[args.indexOf('--out') + 1];
+const rubricPath = args[0];
+if (output === undefined || rubricPath === undefined) process.exit(2);
+const runId = basename(output);
+const scenario = runId.split('_')[0];
+mkdirSync(output, { recursive: true });
+const criteria = [...readFileSync(rubricPath, 'utf8').matchAll(/^- (.+)$/gm)].map((match) => match[1]);
+const result = { schemaVersion: 5, runId, scenario, status: 'fail', summary: 'Assessed', reasoning: 'Retained evidence', criteria: criteria.map((criterion) => ({ criterion, verdict: 'fail', evidence: 'output/review.txt', observation: 'Required finding omitted', basis: 'Compared against retained evidence', limitations: 'Only retained evidence was available', references: ['output/review.txt'] })), evidence: { screenshots: [], log: 'assessment.log' }, duration_ms: 1 };
+const bytes = JSON.stringify(result);
+writeFileSync(join(output, 'result.json'), bytes);
+writeFileSync(join(output, 'assessment-completion.json'), JSON.stringify({ schema_version: 1, run_id: runId, status: 'completed', reason: 'Accepted report', terminal_at: new Date().toISOString(), accepted_report_sha256: createHash('sha256').update(bytes).digest('hex') }));
+process.exit(1);
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(binary, 0o755);
+
+  const allocation = allocateInitialGrade(runDir);
+  const input = prepareConversationInput(runDir);
+  const recipe = {
+    schema_version: 1 as const,
+    name: 'initial-compatibility',
+    rubric: join(runDir, 'conversation-input', 'rubric.md'),
+    checks: [
+      {
+        id: 'check-001',
+        checker: 'gauntlet-assess',
+        criteria: ['criterion-001', 'criterion-002'],
+        timeout_seconds: 30,
+        config: {},
+      },
+    ],
+  };
+  const rubric = parseRubric(rubricBytes);
+  const source = readFileSync(binary);
+  const prepared: PreparedGrade = {
+    allocation,
+    input,
+    rubric,
+    recipe,
+    recipePath: join(fixture.root, 'initial-compatibility.yaml'),
+    recipeBytes: 'initial recipe bytes\n',
+    implementations: [
+      {
+        check_id: 'check-001',
+        kind: 'gauntlet-assess',
+        path: binary,
+        sha256: hash(source),
+        source_revision: null,
+        runtime_version: 'bun-test',
+      },
+    ],
+    connections: {
+      'check-001': { model: 'offline', api: 'anthropic', endpoint: null },
+    },
+  };
+  const runId = 'fixture-review_20260915T000000Z_abcd';
+  const roleOutDir = `gauntlet-agent/results/${runId}`;
+  const outputDir = join(runDir, roleOutDir);
+  let role: ReturnType<RoleRecordStore['read']> = {
+    out_dir: roleOutDir,
+    model: 'agent=original-model',
+    started_at: null,
+    finished_at: null,
+    process_exit: null,
+    stop_cause: null,
+  };
+  const roleStore: RoleRecordStore = {
+    read: () => role,
+    write: (next) => {
+      role = next;
+    },
+  };
+
+  try {
+    const outcome = await runPreparedGrade(prepared, {
+      gauntletBin: binary,
+      envForCheck: () => ({
+        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+        HOME: '/tmp',
+        FAKE_MODE: 'fail',
+      }),
+      connectionForCheck: () => ({
+        model: 'offline',
+        api: 'anthropic',
+        endpoint: null,
+      }),
+      signal: new AbortController().signal,
+      initialGauntlet: { roleStore, outputDir },
+    });
+
+    expect(outcome.grade.status).toBe('completed');
+    expect(outcome.gauntlet?.role.out_dir).toBe(roleOutDir);
+    expect(outcome.grade.checks[0]?.artifacts.length).toBeGreaterThan(0);
+    expect(
+      existsSync(
+        join(
+          allocation.gradeDir,
+          'checks',
+          'check-001',
+          'artifacts',
+          'result.json',
+        ),
+      ),
+    ).toBe(true);
+    expect(existsSync(join(outputDir, 'result.json'))).toBe(true);
+    expect(
+      existsSync(
+        join(
+          allocation.gradeDir,
+          'checks',
+          'check-001',
+          roleOutDir,
+          'result.json',
+        ),
+      ),
+    ).toBe(false);
+    expect(role.out_dir).toBe(roleOutDir);
+  } finally {
+    fixture.cleanup();
+  }
+});

@@ -1,0 +1,129 @@
+import { lstatSync, readFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { GradeRecordSchema } from '../contracts/grading.ts';
+import { listGradeHistory } from '../grading/history.ts';
+import { gradingExitCode } from '../grading/recipe.ts';
+import { gradeRetainedRuns } from '../grading/service.ts';
+import { repoRoot } from '../paths.ts';
+import { renderGrade, renderGradeHistory } from './render-grade.ts';
+
+export type GradeCommandOptions = {
+  readonly grader: string;
+  readonly gradesRoot: string;
+  readonly credentialsFile?: string;
+  readonly gauntletBin?: string;
+};
+
+export type GradesCommandOptions = {
+  readonly gradesRoot: string;
+  readonly json: boolean;
+};
+
+function regular(path: string): boolean {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return stat?.isFile() === true && !stat.isSymbolicLink();
+}
+
+function directory(path: string): boolean {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return stat?.isDirectory() === true && !stat.isSymbolicLink();
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function credentialsPath(explicit: string | undefined): string {
+  return resolve(explicit ?? join(repoRoot(), 'credentials.yaml'));
+}
+
+function gauntletBinary(explicit: string | undefined): string {
+  return explicit ?? 'gauntlet';
+}
+
+/** Recognize only an explicitly named grade directory or grade.json path. */
+export function gradeDirectoryTarget(target: string): string | null {
+  const absolute = resolve(target);
+  if (basename(absolute) === 'grade.json' && regular(absolute)) {
+    return dirname(absolute);
+  }
+  if (directory(absolute) && regular(join(absolute, 'grade.json'))) {
+    return absolute;
+  }
+  return null;
+}
+
+export function isGradeTarget(target: string): boolean {
+  return gradeDirectoryTarget(target) !== null;
+}
+
+function readGrade(gradeDir: string) {
+  const path = join(resolve(gradeDir), 'grade.json');
+  if (!regular(path)) throw new Error(`grade.json is missing: ${path}`);
+  return GradeRecordSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+}
+
+/** Render a grade selected by the explicit show-path interception. */
+export function renderGradeTarget(target: string, json = false): string {
+  const gradeDir = gradeDirectoryTarget(target);
+  if (gradeDir === null)
+    throw new Error(`could not resolve grade target: ${target}`);
+  const grade = readGrade(gradeDir);
+  // renderGrade performs the request digest/identity binding even for JSON
+  // output. The old verdict --json path intentionally keeps its opaque parser.
+  renderGrade(gradeDir, grade);
+  return json
+    ? `${JSON.stringify(grade, null, 2)}\n`
+    : renderGrade(gradeDir, grade);
+}
+
+/** Run the ordinary retained-grade command with one controller-owned signal. */
+export async function gradeCommand(
+  runPaths: readonly string[],
+  options: GradeCommandOptions,
+): Promise<number> {
+  const controller = new AbortController();
+  const interrupt = (): void => controller.abort();
+  process.once('SIGINT', interrupt);
+  process.once('SIGTERM', interrupt);
+  try {
+    const grades = await gradeRetainedRuns({
+      runPaths: [...runPaths],
+      recipePath: resolve(options.grader),
+      gradesRoot: options.gradesRoot,
+      credentialsPath: credentialsPath(options.credentialsFile),
+      gauntletBin: gauntletBinary(options.gauntletBin),
+      signal: controller.signal,
+    });
+    for (const grade of grades) {
+      process.stdout.write(
+        renderGrade(join(options.gradesRoot, grade.grade_id), grade),
+      );
+    }
+    return gradingExitCode(grades);
+  } catch (error: unknown) {
+    process.stderr.write(`error: ${errorMessage(error)}\n`);
+    return 2;
+  } finally {
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', interrupt);
+  }
+}
+
+export function gradesCommand(
+  runPath: string,
+  options: GradesCommandOptions,
+): number {
+  try {
+    const entries = listGradeHistory(runPath, options.gradesRoot);
+    process.stdout.write(
+      options.json
+        ? `${JSON.stringify(entries, null, 2)}\n`
+        : renderGradeHistory(entries),
+    );
+    return 0;
+  } catch (error: unknown) {
+    process.stderr.write(`error: ${errorMessage(error)}\n`);
+    return 1;
+  }
+}

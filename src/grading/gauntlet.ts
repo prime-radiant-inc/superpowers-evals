@@ -21,6 +21,10 @@ import {
 } from 'node:path';
 import { z } from 'zod';
 import {
+  type GauntletRoleRecord,
+  GauntletRoleRecordSchema,
+} from '../contracts/conversation.ts';
+import {
   type CheckerExecution,
   type CheckerInput,
   type CheckerResult,
@@ -544,6 +548,7 @@ function outputAllocation(
   checkDir: string,
   cardId: string,
   requested: string | undefined,
+  initialRoleOutDir?: string,
 ): { outputDir: string; runId: string; outDir: string } {
   const requestedPath =
     requested === undefined ? undefined : resolve(requested);
@@ -560,7 +565,10 @@ function outputAllocation(
       : RUN_ID_RE.test(basename(requestedPath))
         ? requestedPath
         : join(requestedPath, runId);
-  const outDir = storedPath(checkDir, outputDir);
+  const outDir =
+    initialRoleOutDir === undefined
+      ? storedPath(checkDir, outputDir)
+      : initialOutputPath(outputDir, runId, initialRoleOutDir);
   mkdirSync(outputDir, { recursive: true, mode: 0o700 });
   if (readdirSync(outputDir).length > 0) {
     // A supplied run ID is caller-owned and may be retried only with a fresh
@@ -583,6 +591,42 @@ function outputAllocation(
     };
   }
   return { outputDir, runId, outDir };
+}
+
+/**
+ * The normal conversation runner allocates its assessment output below the
+ * private run directory before the grading service allocates its own check
+ * directory. Keep that original role-relative path in the role store while
+ * allowing the private initial compatibility call to write to the already
+ * selected absolute output directory. This path is only reachable through
+ * the explicit initial-run hook; retained regrades continue through
+ * `storedPath`, which requires check-directory containment.
+ */
+function initialOutputPath(
+  outputDir: string,
+  runId: string,
+  roleOutDir: string,
+): string {
+  const normalized = RelativePathSchema.parse(roleOutDir);
+  if (basename(normalized) !== runId) {
+    throw new Error(
+      'initial Gauntlet role output does not match its allocated run ID',
+    );
+  }
+  const outputParts = resolve(outputDir).split(sep).filter(Boolean);
+  const roleParts = normalized.split('/');
+  if (
+    outputParts.length < roleParts.length ||
+    roleParts.some(
+      (part, index) =>
+        outputParts[outputParts.length - roleParts.length + index] !== part,
+    )
+  ) {
+    throw new Error(
+      'initial Gauntlet output does not match the original role-relative path',
+    );
+  }
+  return normalized;
 }
 
 function artifactsFor(outputDir: string): EvidenceFile[] {
@@ -638,6 +682,18 @@ export async function runGauntletCheck(args: {
   context: CheckContext;
   roleStore?: RoleRecordStore;
   outputDir?: string;
+  /**
+   * Internal private-initial-run compatibility seam. The supplied role store
+   * must already contain the runner's assessment record; its `out_dir` is
+   * retained verbatim while `outputDir` remains the runner-selected absolute
+   * destination. Ordinary retained calls leave this unset and require output
+   * containment under the check directory.
+   */
+  initialAllocation?: boolean;
+  /** The service may run this provider-free probe for every selected check
+   * before any checker launches. Standalone adapter callers keep the default
+   * probe behavior. */
+  contractProbed?: boolean;
 }): Promise<GauntletCheckExecution> {
   const checkId = args.context.input.check_id;
   let input: CheckerInput;
@@ -677,12 +733,50 @@ export async function runGauntletCheck(args: {
   }
 
   const checkDir = resolve(args.context.checkDir);
+  mkdirSync(checkDir, { recursive: true, mode: 0o700 });
+  const store =
+    args.roleStore ?? ownRoleStore(join(checkDir, 'gauntlet-role.json'));
+  let existingInitialRole: GauntletRoleRecord | null = null;
+  if (args.initialAllocation === true) {
+    if (args.roleStore === undefined || args.outputDir === undefined) {
+      const fallback = {
+        out_dir: 'assessment',
+        model: input.connection?.model ?? 'unknown',
+        started_at: null,
+        finished_at: null,
+        process_exit: null,
+        stop_cause: null,
+      } as ReturnType<RoleRecordStore['read']>;
+      return execution(checkId, fallback, emptyAccounting(), 'errored', {
+        error:
+          'initial Gauntlet compatibility requires the existing role store and output directory',
+      });
+    }
+    try {
+      existingInitialRole = GauntletRoleRecordSchema.parse(store.read());
+    } catch (error: unknown) {
+      const fallback = {
+        out_dir: 'assessment',
+        model: input.connection?.model ?? 'unknown',
+        started_at: null,
+        finished_at: null,
+        process_exit: null,
+        stop_cause: null,
+      } as ReturnType<RoleRecordStore['read']>;
+      return execution(checkId, fallback, emptyAccounting(), 'errored', {
+        error: `initial Gauntlet role record is invalid: ${message(error)}`,
+      });
+    }
+  }
   let allocation: { outputDir: string; runId: string; outDir: string };
   try {
     allocation = outputAllocation(
       checkDir,
       rendered.reparsed.card_id,
       args.outputDir,
+      args.initialAllocation === true
+        ? existingInitialRole?.out_dir
+        : undefined,
     );
   } catch (error: unknown) {
     const fallback = {
@@ -698,17 +792,18 @@ export async function runGauntletCheck(args: {
     });
   }
 
-  const model = input.connection?.model ?? 'unknown';
-  const initialRole = {
-    out_dir: allocation.outDir,
-    model,
-    started_at: null,
-    finished_at: null,
-    process_exit: null,
-    stop_cause: null,
-  } as ReturnType<RoleRecordStore['read']>;
-  const store =
-    args.roleStore ?? ownRoleStore(join(checkDir, 'gauntlet-role.json'));
+  const model =
+    input.connection?.model ?? existingInitialRole?.model ?? 'unknown';
+  const initialRole =
+    existingInitialRole ??
+    ({
+      out_dir: allocation.outDir,
+      model,
+      started_at: null,
+      finished_at: null,
+      process_exit: null,
+      stop_cause: null,
+    } as ReturnType<RoleRecordStore['read']>);
   try {
     store.write(initialRole);
   } catch (error: unknown) {
@@ -761,17 +856,19 @@ export async function runGauntletCheck(args: {
     );
   }
 
-  try {
-    await requireAssessmentContract(launcher, args.context.env, checkDir);
-  } catch (error: unknown) {
-    const cleanupComplete = cleanupCompleteFact(error) ?? true;
-    return execution(
-      checkId,
-      currentRole(store, initialRole),
-      emptyAccounting(),
-      'errored',
-      { error: message(error), cleanupComplete },
-    );
+  if (args.contractProbed !== true) {
+    try {
+      await requireAssessmentContract(launcher, args.context.env, checkDir);
+    } catch (error: unknown) {
+      const cleanupComplete = cleanupCompleteFact(error) ?? true;
+      return execution(
+        checkId,
+        currentRole(store, initialRole),
+        emptyAccounting(),
+        'errored',
+        { error: message(error), cleanupComplete },
+      );
+    }
   }
 
   // The contract probe is asynchronous. Re-authenticate the same resolved

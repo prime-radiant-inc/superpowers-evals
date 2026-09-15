@@ -44,6 +44,7 @@ import {
   campaignSimulate,
 } from './campaign.ts';
 import { costsJson, loadCostRows, renderCosts } from './costs.ts';
+import { gradeCommand, gradesCommand, renderGradeTarget } from './grade.ts';
 import type { ShowMode } from './render.ts';
 import { render } from './render.ts';
 import { batchJson, isBatchDir, renderBatch } from './render-batch.ts';
@@ -598,6 +599,49 @@ for (const verb of [
 }
 
 program
+  .command('grade')
+  .description('grade retained runs with an explicit recipe')
+  .argument('<run-path...>', 'retained run directories')
+  .requiredOption('--grader <recipe-path>', 'grading recipe path')
+  .option('--grades-root <path>', 'grading output root', 'grades')
+  .option('--credentials-file <path>', 'credentials YAML path')
+  .option('--gauntlet-bin <path>', 'Gauntlet launcher', 'gauntlet')
+  .action(
+    async (
+      runPaths: string[],
+      opts: {
+        grader: string;
+        gradesRoot: string;
+        credentialsFile?: string;
+        gauntletBin?: string;
+      },
+    ) => {
+      process.exit(
+        await gradeCommand(runPaths, {
+          grader: opts.grader,
+          gradesRoot: opts.gradesRoot,
+          ...(opts.credentialsFile === undefined
+            ? {}
+            : { credentialsFile: opts.credentialsFile }),
+          ...(opts.gauntletBin === undefined
+            ? {}
+            : { gauntletBin: opts.gauntletBin }),
+        }),
+      );
+    },
+  );
+
+program
+  .command('grades')
+  .description('show retained grade history for one run')
+  .argument('<run-path>', 'retained run directory')
+  .option('--grades-root <path>', 'grading output root', 'grades')
+  .option('--json', 'machine-readable grade history', false)
+  .action((runPath: string, opts: { gradesRoot: string; json: boolean }) => {
+    process.exit(gradesCommand(runPath, opts));
+  });
+
+program
   .command('show')
   .argument(
     '[target]',
@@ -613,6 +657,36 @@ program
     if (opts.quiet && opts.json) {
       process.stderr.write('--quiet and --json are mutually exclusive\n');
       process.exit(1);
+    }
+
+    // Grade paths are intercepted only when the caller names an existing
+    // grade directory or grade.json. Other targets retain the old latest,
+    // prefix and batch resolver semantics below.
+    if (target !== undefined) {
+      const gradeTarget = (() => {
+        try {
+          return renderGradeTarget(target, opts.json);
+        } catch (error: unknown) {
+          // A path that is not an explicit grade target falls through to the
+          // historical resolver. Once it has the grade shape, malformed
+          // records are a grade error and must not be reinterpreted as a run.
+          const path = resolve(target);
+          const looksLikeGrade =
+            basename(path) === 'grade.json' ||
+            existsSync(join(path, 'grade.json'));
+          if (looksLikeGrade) {
+            process.stderr.write(
+              `malformed grade record: ${error instanceof Error ? error.message : String(error)}\n`,
+            );
+            process.exit(2);
+          }
+          return null;
+        }
+      })();
+      if (gradeTarget !== null) {
+        process.stdout.write(gradeTarget);
+        process.exit(0);
+      }
     }
 
     // resultsRoot is used as-given (default 'results', relative): the rendered

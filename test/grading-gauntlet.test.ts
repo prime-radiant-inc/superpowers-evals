@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { CheckerInput } from '../src/contracts/grading.ts';
 import { inventoryLogicalEvidence } from '../src/grading/files.ts';
+import type { RoleRecordStore } from '../src/grading/gauntlet.ts';
 import {
   requireAssessmentContract,
   resolveGauntletLauncher,
@@ -377,6 +378,54 @@ test('allocates distinct assessment run identities for successive checks', async
   expect(basename(second.role.out_dir)).toMatch(
     /^retained-card_\d{8}T\d{6}Z_[a-z0-9]{4}$/,
   );
+});
+
+test('initial compatibility preserves the original role output outside the check directory', async () => {
+  const f = writeFixture();
+  const runId = 'retained-card_20260915T000000Z_abcd';
+  const roleOutDir = `gauntlet-agent/results/${runId}`;
+  const originalOutputDir = join(f.root, 'original-run', roleOutDir);
+  let role: ReturnType<RoleRecordStore['read']> = {
+    out_dir: roleOutDir,
+    model: 'agent=original-model',
+    started_at: null,
+    finished_at: null,
+    process_exit: null,
+    stop_cause: null,
+  };
+  const roleStore: RoleRecordStore = {
+    read: () => role,
+    write: (next) => {
+      role = next;
+    },
+  };
+  const checkDir = join(f.checkDir, 'initial-compatibility');
+  const execution = await runGauntletCheck({
+    binary: f.binary,
+    rubric: f.rubric,
+    context: {
+      input: f.input('initial-compatibility'),
+      checkDir,
+      env: env('fail'),
+      signal: new AbortController().signal,
+    },
+    roleStore,
+    outputDir: originalOutputDir,
+    initialAllocation: true,
+  });
+
+  expect(execution.status).toBe('completed');
+  expect(execution.role.out_dir).toBe(roleOutDir);
+  expect(role.out_dir).toBe(roleOutDir);
+  expect(execution.artifacts.map((file) => file.path)).toEqual([
+    'assessment-attempts.jsonl',
+    'assessment-completion.json',
+    'result.json',
+    'run.jsonl',
+    'usage.jsonl',
+  ]);
+  expect(existsSync(join(originalOutputDir, 'result.json'))).toBe(true);
+  expect(existsSync(join(checkDir, roleOutDir, 'result.json'))).toBe(false);
 });
 
 test('old contract refuses before assessment launch', async () => {
