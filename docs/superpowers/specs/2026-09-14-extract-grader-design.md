@@ -1,6 +1,7 @@
 # Retained-run grading interface
 
-**Status:** Draft for review. No runtime implementation is included.
+**Status:** Reviewed design for implementation planning. No runtime implementation
+is included.
 
 ## Purpose and agreed requirements
 
@@ -26,6 +27,8 @@ Keep the two retained-run adapters, shared Gauntlet adapter, executable protocol
 sequential criterion splitting, immutable grade history, CLI readout and appliance
 grading command. Route the normal conversation runner's existing assessment
 through the same service, preserving its current configuration and behavior.
+A small additive Gauntlet result-format change preserves the structured criterion
+fields its assessor already validates; it does not change the driver or prompt.
 
 Defer custom recipes for initial live runs and campaigns, campaign credential and
 capacity changes, new campaign verdict projections, snapshot deduplication, and
@@ -126,8 +129,9 @@ conversation endpoint does not acquire a synthetic `completed` endpoint.
 Only terminal retained sources are eligible for a grading request. Use the
 existing published attempt facts for campaigns and final run records for direct
 runs; do not grade an active workspace as though it were retained evidence.
-When a legacy record cannot establish completion, preserve unknown completion
-and permit only judgments that the retained evidence supports.
+Terminal means execution has ended, not that the subject completed its task.
+For timed-out, failed or legacy runs, preserve incomplete or unknown subject
+completion and permit only judgments that the retained evidence supports.
 
 Missing evidence affects the criteria that need it. A complete delivered review
 omitting a required finding can fail that criterion; a missing delivered review
@@ -147,11 +151,12 @@ Never silently substitute the current scenario's `story.md` for historical
 rubric bytes. Missing configuration produces a terminal diagnostic, not an
 interactive prompt.
 
-Support the existing Markdown acceptance-criteria format. Extract its criteria
-using the same interpretation as the Gauntlet assessor. Preserve each criterion's
-full text and order. Assign IDs `criterion-001`, `criterion-002`, and so on,
-scoped to the selected rubric's content digest. Thus an ordinal alone is never
-treated as the identity of an obligation across changed rubrics.
+Support Gauntlet's story-card Markdown format: `id` and `title` frontmatter and
+at least one nonempty item under `## Acceptance Criteria`. Validate it before
+provider work using the same interpretation as the assessor, including wrapped
+criterion lines. Preserve full text and order. Assign IDs `criterion-001`,
+`criterion-002`, and so on, scoped to the rubric's digest. An empty rubric is
+invalid; an ordinal alone never identifies an obligation across changed rubrics.
 
 Store both the original rubric bytes and the normalized criterion table. Changing
 the rubric produces a new rubric identity. A grader comparison may align rows
@@ -230,11 +235,11 @@ Ordinary executables are supported from the first version:
    `schema_version`, `invocation_id`, `check_id`, `evidence_root`, the evidence
    inventory, rubric identity, assigned criterion objects, `config`, non-secret
    connection settings (model, API and endpoint when selected), and the absolute
-   deadline. Paths are absolute at execution time; evidence references
-   inside results are relative to the supplied evidence root.
-3. The working directory is private writable scratch for this check. Files it
-   writes there are retained as its artifacts. Sibling checker workspaces and
-   prior judgments are not input paths.
+   deadline. Input paths are absolute at execution time; result references use
+   the relative paths defined below.
+3. The working directory is this check's private `artifacts/` directory. Files
+   written there are retained and indexed after its processes settle. Sibling
+   checker workspaces and prior judgments are not input paths.
 4. Standard output contains exactly one JSON result object. Standard error is
    the diagnostic log. quorum retains both, including malformed output.
 5. Exit zero means the checker completed its protocol successfully. Semantic
@@ -251,15 +256,22 @@ Required result fields are `schema_version`, `invocation_id`, `check_id` and
 | `observation` | What the retained evidence establishes |
 | `basis` | Why it supports the judgment against this obligation |
 | `limitations` | Contrary evidence, missing context or the reason assessment was unavailable |
-| `evidence` | References containing an indexed relative `path` and optional exact `quote` |
+| `evidence` | References with `kind: input \| artifact`, a relative `path` and optional exact `quote` |
 
 Return exactly one row for every assigned criterion, with no duplicate or
 unexpected IDs. `pass` and `fail` require nonempty observation, basis and evidence
 references. `unclear` and `not_assessed` require an explanation of uncertainty or
-missingness. Referenced paths must exist in the input inventory; supplied quotes
-must occur in the referenced text. The orchestrator validates references but
-does not claim this proves the checker's reasoning is correct or that a custom
-checker actually read every reference.
+missingness. Each reference must resolve in the inventory selected by its kind;
+supplied quotes must occur in the referenced text.
+
+An `input` reference resolves within the immutable evidence inventory. An
+`artifact` reference resolves within this invocation's own retained `artifacts/`
+inventory, allowing a checker to cite a new measurement such as `test-output.txt`.
+Rows relying on a new measurement cite both the measured input and its result.
+Only contained regular files may be referenced; traversal, symlinks and sibling
+checker artifacts are refused. Artifact references do not add files to later
+checkers' input. Validation establishes reference integrity, not reasoning
+correctness or proof that a custom checker read every cited file.
 
 Optional result fields follow the useful smevals vocabulary: `score` (finite,
 0–1), `metrics` (finite numbers or booleans), `tags` (strings), `notes` and
@@ -281,11 +293,22 @@ not require custom executables to implement Gauntlet's journal format.
 ### Gauntlet adapter
 
 The built-in `gauntlet-assess` checker implements the same logical protocol.
-For a split recipe it creates a private rubric containing the assigned criteria;
-the default full-rubric recipe uses the original rubric bytes. It starts the
-existing assessment role with fresh history and the common evidence bundle, and
-maps accepted rows back to their original criterion IDs. It retains Gauntlet's raw
-result, event log, completion marker and usage/attempt journals.
+For a split recipe it preserves rubric metadata and shared description while
+including only assigned criteria in original order. Reparse the generated card
+and verify its exact criterion table before launch. The default recipe uses the
+original rubric bytes. Give each invocation a valid Gauntlet run ID matching the
+card ID, start fresh history, and map accepted rows back to original criterion IDs.
+Retain the raw result, event log, completion marker and usage/attempt journals.
+
+Gauntlet currently collapses `observation`, `basis`, `limitations` and `references`
+into each result row's `evidence` string. Preserve those already-validated fields
+additively in its assessment `result.json`, alongside the existing string. The
+completion digest then covers the structured fields too. Pin a Gauntlet revision
+with this output contract and refuse unsupported builds before provider work.
+The adapter reads these fields directly from the authenticated raw result before
+the existing quorum compatibility schema can strip them. It does not parse the
+prose string or reconstruct accepted judgments from arbitrary logged tool calls.
+Older source runs remain usable: regrading invokes the updated assessor.
 
 Preserve the existing Gauntlet validation of criterion coverage, prior successful
 evidence reads, completion digest, process status and physical request accounting.
@@ -310,6 +333,11 @@ publishes the terminal grade. An unsuccessful checker supplies no accepted
 judgments; parent-generated `not_assessed` rows preserve its assigned criterion
 inventory. Independent checks continue unless the request is cancelled or an
 existing authentication, billing, ownership or host stop condition applies.
+Executables receive closed standard input and no interactive terminal. Track and
+terminate their owned process group, with bounded escalation after timeout or
+cancellation; killing only a launcher can leave descendants running or pipes open.
+Accept artifacts only after process cleanup. Failed cleanup stops further checks
+and remains an execution error, even if the launcher printed a valid result.
 Initial run grading retains the existing assessment allowance and outer attempt
 deadline. Retained-run grading uses the recipe's finite per-check deadlines;
 sequential execution needs no campaign admission or capacity changes.
@@ -328,10 +356,11 @@ scheduling.
 
 Custom checkers are trusted local programs. Private working directories and
 environment projection are not a sandbox. In containerized operation, mount
-evidence read-only; in trusted local operation, check evidence digests after
-execution and reject judgments against mutated input. Source directories are
-never supplied as writable checker workspaces. Checks that execute subject code
-must use the existing disposable container isolation without provider credentials.
+evidence read-only; in trusted local operation, check evidence digests after each
+checker. Mutation rejects that check's judgments and stops grading that snapshot.
+Source directories are never supplied as writable checker workspaces. Checks that
+execute subject code must use existing disposable container isolation without
+provider credentials.
 Custom checkers own that measurement setup; the grading interface adds no new
 subject-code execution or sandbox API.
 
@@ -403,11 +432,14 @@ separately. `show` renders the exact selected grade and evidence links. Discover
 must handle two source directories with the same basename without combining them;
 use the recorded source identity and evidence digest, not the basename alone.
 
-The grading command exits 0 when all selected grades pass, 1 for determinate
-failure with no indeterminate/refused inputs, and 2 if any input is refused or
-indeterminate. Cancellation uses the normal signal exit convention and preserves
-published results. No result requires a human adjudication action to let the
-command finish.
+The grading command exits 0 when all criteria pass and all checks complete; 1
+when all checks complete, every criterion resolves to pass/fail, and at least one
+fails; and 2 for any refused input, checker execution failure, or `unclear` or
+`not_assessed` criterion. Exit 2 takes precedence even when the behavioral summary
+is `fail`: one supported failure must not hide another checker's timeout.
+Accounting completeness is reported separately and does not change these codes.
+Cancellation uses the normal signal convention and preserves published results.
+No result requires human adjudication for the command to finish.
 
 Normal conversation runs use the default recipe through the extracted service.
 Preserve the initial grade with the run and continue feeding the adapter's
@@ -427,11 +459,14 @@ appliance helper using its existing job, credential, lock, status and cancellati
 mechanisms. It calls the same grading service and writes to the configured grading
 root. It neither reopens the source campaign nor creates another subject run.
 Extend the helper with a grading job that binds exact retained inputs, recipe and
-available checker implementations, and projects only the selected grading
-credentials. Dependencies must already be available in the prepared runtime;
-preflight refuses unavailable implementations. This is the necessary remote
-integration in version one. It does not change campaign registration, resource
-policy or report publication, or introduce a checker deployment system.
+available checker implementations. Its current live credential scope requires a
+Coding-Agent, so add an explicit grading scope containing only the selected checker
+credentials, with no subject identity or OAuth mounts. A deterministic recipe
+needs no credential bundle. Reuse the host locks and verified-container lifecycle;
+do not manufacture a subject selection to enter the existing live-run path.
+Dependencies must already exist in the prepared runtime; refuse unavailable
+implementations. This bounded helper extension changes no campaign registration,
+resource policy or report publication and adds no checker deployment system.
 
 Regraded results are visible through the grading readout. They do not silently
 become the headline result of an earlier sealed campaign. Automatic release
@@ -460,18 +495,27 @@ Additional acceptance checks cover the contract and unattended operation:
 3. Reject wrong IDs, missing/duplicate criteria, malformed JSON, nonfinite or
    out-of-range scores and invalid evidence references. Distinguish valid semantic
    failure from process failure and preserve the rejected producer artifacts.
+   Exercise a custom measurement citing its input and generated log; reject a
+   citation into a sibling checker's artifacts.
 4. Exercise missing legacy artifacts, a checker crash, timeout and cancellation.
    Preserve independent results, unknown completion/usage and a complete selected
    inventory without interactive prompts or restarting execution. Distinguish
    unavailable evidence from a supported behavioral failure.
+   Cover a launcher whose descendant outlives it, and a supported failure beside
+   a timed-out checker: retain the failure and exit 2 with incomplete coverage.
 5. Verify that source runs and evidence snapshots remain unchanged, prior grades
    are not exposed to new checkers, and credentials stay scoped to their role.
 6. Run the existing conversation lifecycle/accounting and actual Gauntlet CLI
    fixtures against the extracted default adapter. Existing default execution and
    verdict semantics must remain covered.
+   Verify structured fields survive Gauntlet publication and adapter import,
+   including existing report repair. Reparse split rubrics to check full criterion
+   text/order and shared context; reject empty rubrics before provider work.
 7. Demonstrate the helper-owned grading command against retained appliance
    evidence with a deterministic checker, including status, cancellation and
    readable history. This validates operator integration without model calls.
+   Also test its credentialed path with fixture credentials and a loopback provider;
+   confirm the selected checker receives its key and no subject material.
 
 Portable tests, typecheck, lint and scenario validation remain required. A later
 paid semantic comparison can use the retained full-review failures, supported
@@ -486,6 +530,8 @@ implementation; it is not evidence supplied by this interface extraction itself.
   [composer](../../../src/composer.ts).
 - [Legacy export payload](../../../src/export-runs/index.ts) and
   [attempt manifest](../../../src/runner/manifest.ts).
+- [Appliance job and credential contracts](../../../src/appliance/types.ts) and
+  [credential projection](../../../src/appliance/credential-scope.ts).
 - [Six-case grading diagnostic](../../experiments/2026-09-10-assessor-triage.md).
 - [Existing repeatable PR/release design](2026-09-10-repeatable-pr-release-validation-design.md).
 
