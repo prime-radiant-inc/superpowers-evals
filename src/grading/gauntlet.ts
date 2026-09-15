@@ -189,6 +189,24 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function durationMilliseconds(value: string): number | null {
+  const match = /^(\d+)(ms|s|m|h)?$/.exec(value);
+  if (match === null) return null;
+  const amount = Number(match[1]);
+  const multiplier =
+    match[2] === 'ms'
+      ? 1
+      : match[2] === 's'
+        ? 1000
+        : match[2] === 'm'
+          ? 60_000
+          : match[2] === 'h'
+            ? 3_600_000
+            : 1000;
+  const milliseconds = amount * multiplier;
+  return Number.isSafeInteger(milliseconds) ? milliseconds : null;
+}
+
 function cleanupCompleteFact(error: unknown): boolean | undefined {
   if (
     typeof error === 'object' &&
@@ -783,12 +801,54 @@ export async function runGauntletCheck(args: {
    * containment under the check directory.
    */
   initialAllocation?: boolean;
+  /** Compatibility override for the normal runner's pre-service allowance. */
+  deadlineMs?: number;
+  /** Compatibility override for the normal runner's exact duration spelling. */
+  maxTime?: string;
+  /** Observe the normal runner's parent stop while the role is owned. */
+  shouldStop?: () => boolean;
   /** The service may run this provider-free probe for every selected check
    * before any checker launches. Standalone adapter callers keep the default
    * probe behavior. */
   contractProbed?: boolean;
 }): Promise<GauntletCheckExecution> {
   const checkId = args.context.input.check_id;
+  if (
+    !args.initialAllocation &&
+    (args.deadlineMs !== undefined || args.maxTime !== undefined)
+  ) {
+    const fallback = {
+      out_dir: 'assessment',
+      model: 'unknown',
+      started_at: null,
+      finished_at: null,
+      process_exit: null,
+      stop_cause: null,
+    } as ReturnType<RoleRecordStore['read']>;
+    return execution(checkId, fallback, emptyAccounting(), 'errored', {
+      error:
+        'Gauntlet compatibility overrides require the initial allocation hook',
+    });
+  }
+  if (
+    args.initialAllocation === true &&
+    args.deadlineMs !== undefined &&
+    args.maxTime !== undefined &&
+    durationMilliseconds(args.maxTime) !== args.deadlineMs
+  ) {
+    const fallback = {
+      out_dir: 'assessment',
+      model: 'unknown',
+      started_at: null,
+      finished_at: null,
+      process_exit: null,
+      stop_cause: null,
+    } as ReturnType<RoleRecordStore['read']>;
+    return execution(checkId, fallback, emptyAccounting(), 'errored', {
+      error:
+        'Gauntlet compatibility duration and deadline overrides must agree',
+    });
+  }
   let input: CheckerInput;
   try {
     input = assertCheckerInput(args.context.input);
@@ -935,7 +995,10 @@ export async function runGauntletCheck(args: {
     );
   if (args.context.signal.aborted) return notStarted();
 
-  let deadlineMs = input.deadline_at_ms - Date.now();
+  let deadlineMs =
+    args.deadlineMs === undefined
+      ? input.deadline_at_ms - Date.now()
+      : args.deadlineMs;
   if (!Number.isFinite(deadlineMs) || deadlineMs <= 5_000) {
     return execution(
       checkId,
@@ -986,10 +1049,14 @@ export async function runGauntletCheck(args: {
     );
   }
 
-  // The contract probe is part of this check's finite allowance. Recompute
-  // before launching the provider-backed assessor so a slow probe cannot renew
-  // the check's deadline by handing the same stale duration to the role.
-  deadlineMs = input.deadline_at_ms - Date.now();
+  // The contract probe is part of a retained check's finite allowance. Recompute
+  // before launching that assessor so a slow probe cannot renew the check's
+  // deadline. The normal runner supplies its pre-service allowance through the
+  // validated initial hook to preserve its original 120000ms ownership.
+  deadlineMs =
+    args.deadlineMs === undefined
+      ? input.deadline_at_ms - Date.now()
+      : args.deadlineMs;
   if (!Number.isFinite(deadlineMs) || deadlineMs <= 5_000) {
     return execution(
       checkId,
@@ -1023,12 +1090,13 @@ export async function runGauntletCheck(args: {
         '--model',
         `agent=${model}`,
         '--max-time',
-        `${Math.ceil(deadlineMs / 1000)}s`,
+        args.maxTime ?? `${Math.ceil(deadlineMs / 1000)}s`,
       ],
       runDir: checkDir,
       env: args.context.env,
       deadlineMs,
-      shouldStop: () => args.context.signal.aborted,
+      shouldStop: () =>
+        args.context.signal.aborted || args.shouldStop?.() === true,
       recordStore: store,
       outputDir: allocation.outputDir,
       onProcessResult: (result) => {

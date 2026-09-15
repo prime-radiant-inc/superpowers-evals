@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -37,7 +38,7 @@ function setup(mode = 'refusal') {
   writeFileSync(join(runDir, 'fixture-mode'), mode);
   writeFileSync(
     join(scenarioDir, 'story.md'),
-    '---\nid: demo\nquorum_mode: conversation\nquorum_max_time: 10m\n---\nPlease fix pricing.\n\n## Acceptance Criteria\n- Fix pricing\n',
+    '---\nid: scenario\ntitle: Demo\nquorum_mode: conversation\nquorum_max_time: 10m\n---\nPlease fix pricing.\n\n## Acceptance Criteria\n- Fix pricing\n',
   );
   writeFileSync(join(scenarioDir, 'oracle.cjs'), 'process.exit(1)');
   writeFileSync(
@@ -82,7 +83,7 @@ function setup(mode = 'refusal') {
     },
     shouldStop: () => false,
     identity: {
-      scenario: 'demo',
+      scenario: 'scenario',
       agent: 'claude',
       credential: 'test',
       os: 'linux',
@@ -233,6 +234,13 @@ test('completed refusal retains evidence and failing oracle still reaches isolat
     'claude',
   );
   expect(calls[1].input).not.toContain('Please fix pricing');
+  expect(calls[1].flags[calls[1].flags.indexOf('--model') + 1]).toBe(
+    'agent=offline',
+  );
+  expect(calls[1].flags[calls[1].flags.indexOf('--max-time') + 1]).toBe('2m');
+  expect(calls[1].input).toBe(
+    readFileSync(join(args.runDir, 'conversation-input/rubric.md'), 'utf8'),
+  );
   expect(calls[0].env.home).toBe(args.runHomeDir);
   expect(calls[1].env.home).toBeUndefined();
   expect(calls.map((c) => c.env.modelKey)).toEqual(['offline', 'offline']);
@@ -248,6 +256,48 @@ test('completed refusal retains evidence and failing oracle still reaches isolat
     files.every((p: string) => existsSync(join(args.runDir, 'evidence', p))),
   ).toBe(true);
   expect(v.gauntlet?.process_exit).toEqual({ code: 0, signal: null });
+  const roles = JSON.parse(
+    readFileSync(join(args.runDir, 'gauntlet-roles.json'), 'utf8'),
+  );
+  expect(Object.keys(roles).sort()).toEqual(['assessment', 'conversation']);
+  expect(calls[1].flags[calls[1].flags.indexOf('--out') + 1]).toBe(
+    join(args.runDir, roles.assessment.out_dir),
+  );
+
+  const gradingRoot = join(args.runDir, 'grading');
+  const gradeIds = readdirSync(gradingRoot);
+  expect(gradeIds).toHaveLength(1);
+  const gradeDir = join(gradingRoot, gradeIds[0]!);
+  const initialGrade = JSON.parse(
+    readFileSync(join(gradeDir, 'grade.json'), 'utf8'),
+  );
+  const initialRequest = JSON.parse(
+    readFileSync(join(gradeDir, 'request.json'), 'utf8'),
+  );
+  expect(initialGrade.criteria).toHaveLength(1);
+  expect(initialGrade.checks[0].accounting_source).toBe('gauntlet-journal');
+  expect(initialGrade.summary).toBe('pass');
+  expect(initialRequest.recipe).toMatchObject({
+    rubric: 'retained',
+    checks: [
+      {
+        id: 'initial-assessment',
+        checker: 'gauntlet-assess',
+        criteria: ['criterion-001'],
+        timeout_seconds: 120,
+      },
+    ],
+  });
+  expect(initialRequest.rubric.criteria).toHaveLength(1);
+  expect(initialRequest.rubric.criteria[0].text).toBe('Fix pricing');
+  expect(initialRequest.connections['initial-assessment']).toEqual({
+    model: 'offline',
+    api: 'anthropic',
+    endpoint: null,
+  });
+  expect(initialRequest.source_path).toBe(args.runDir);
+  expect(initialGrade.source_path).toBe(args.runDir);
+  expect(initialGrade.checks[0].result.criteria[0].verdict).toBe('pass');
 });
 for (const mode of [
   'cleanup-error',

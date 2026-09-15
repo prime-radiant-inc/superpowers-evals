@@ -18,11 +18,21 @@ if (role === '--version') {
   process.stdout.write('offline fixture\n');
   process.exit(0);
 }
+if (role === 'assess-contract') {
+  process.stdout.write(
+    JSON.stringify({ schema_version: 1, structured_criteria: true }),
+  );
+  process.exit(0);
+}
 // macOS resolves /var to /private/var when applying the child cwd. Derive the
 // caller's lexical run path from the completion target so retained evidence is
 // relative to the same spelling Quorum uses.
 const runDir =
-  role === 'converse' ? dirname(get('--completion')) : process.cwd();
+  role === 'converse'
+    ? dirname(get('--completion'))
+    : role === 'assess'
+      ? dirname(get('--evidence-root'))
+      : process.cwd();
 const mode = existsSync(join(runDir, 'fixture-mode'))
   ? readFileSync(join(runDir, 'fixture-mode'), 'utf8')
   : 'full-run';
@@ -178,7 +188,15 @@ const criterionVerdicts =
             ? 'unclear'
             : assessmentStatus,
       ];
+const evidenceInventory = JSON.parse(
+  readFileSync(get('--evidence-index'), 'utf8'),
+) as { files: string[] };
+const evidenceReference =
+  evidenceInventory.files.find((path) => path.startsWith('output/')) ??
+  evidenceInventory.files[0] ??
+  'conversation.json';
 const result = {
+  schemaVersion: 5,
   runId: basename(out),
   scenario: basename(out).split('_')[0],
   status: assessmentStatus,
@@ -198,9 +216,15 @@ const result = {
             mode === 'contradictory-all-pass-investigate'
               ? 'pass'
               : verdict,
-          evidence: 'output/src/pricing.js',
+          evidence: evidenceReference,
+          observation: 'The retained pricing output was inspected.',
+          basis: 'The retained output was compared with the criterion.',
+          limitations: 'Only the retained pricing output was available.',
+          references: [evidenceReference],
         })),
       }),
+  evidence: { screenshots: [], log: 'assessment.log' },
+  duration_ms: 1,
 };
 const resultOut =
   mode === 'missing-result' ? join(dirname(out), 'unallocated') : out;

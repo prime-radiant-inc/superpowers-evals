@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -641,10 +642,11 @@ import * as fs from 'node:fs';
 import * as writer from ${JSON.stringify(join(gauntletRoot!, 'src/evidence/writer.ts'))};
 const mode = ${JSON.stringify(mode)};
 const argv = process.argv;
+const isContractProbe = argv.includes('assess-contract');
 const hard = Number(argv[argv.indexOf('--hard-deadline-at-ms')+1]);
 const anchor = hard - 120000;
 let time = 0;
-if (['reserve','late','parent-cancel','parent-deadline','writer-failure','double-fault'].includes(mode)) {
+if (!isContractProbe && ['reserve','late','parent-cancel','parent-deadline','writer-failure','double-fault'].includes(mode)) {
   spyOn(Date,'now').mockImplementation(()=>anchor);
   spyOn(performance,'now').mockImplementation(()=>time);
   const fetch = globalThis.fetch;
@@ -654,7 +656,7 @@ if (['reserve','late','parent-cancel','parent-deadline','writer-failure','double
     return response;
   };
 }
-if (mode === 'forced-kill') {
+if (!isContractProbe && mode === 'forced-kill') {
   const on = process.on.bind(process);
   process.on = (signal, listener) => on(signal, signal === 'SIGTERM' ? ()=>{} : listener);
 }
@@ -667,7 +669,7 @@ spyOn(writer,'writeResultFiles').mockImplementation((dir,result,writeFile)=>{
     writeFile(path,text);
   });
 });
-if (mode === 'double-fault') {
+if (!isContractProbe && mode === 'double-fault') {
   const out = argv[argv.indexOf('--out')+1];
   const sync = fs.fsyncSync;
   spyOn(fs,'fsyncSync').mockImplementation(fd=>{
@@ -688,7 +690,7 @@ if (mode === 'double-fault') {
       // exec keeps the assessment PID owned directly by quorum, including SIGKILL.
       writeFileSync(
         gauntlet,
-        `#!/bin/sh\nif [ "$1" = assess ]; then\n${mode === 'timeout' ? `  exec ${shellQuote(process.execPath)} --preload ${shellQuote(preload)} ${shellQuote(join(gauntletRoot!, 'src/index.ts'))} "$@" --max-time 5500ms\n` : `  exec ${shellQuote(process.execPath)} --preload ${shellQuote(preload)} ${shellQuote(join(gauntletRoot!, 'src/index.ts'))} "$@"\n`}fi\nexec ${shellQuote(process.execPath)} ${shellQuote(resolve(import.meta.dir, 'fixtures/conversation-role.ts'))} "$@"\n`,
+        `#!/bin/sh\nif [ "$1" = assess-contract ]; then\n  exec ${shellQuote(process.execPath)} --preload ${shellQuote(preload)} ${shellQuote(join(gauntletRoot!, 'src/index.ts'))} "$@"\nfi\nif [ "$1" = assess ]; then\n${mode === 'timeout' ? `  exec ${shellQuote(process.execPath)} --preload ${shellQuote(preload)} ${shellQuote(join(gauntletRoot!, 'src/index.ts'))} "$@" --max-time 5500ms\n` : `  exec ${shellQuote(process.execPath)} --preload ${shellQuote(preload)} ${shellQuote(join(gauntletRoot!, 'src/index.ts'))} "$@"\n`}fi\nexec ${shellQuote(process.execPath)} ${shellQuote(resolve(import.meta.dir, 'fixtures/conversation-role.ts'))} "$@"\n`,
       );
       chmodSync(gauntlet, 0o755);
       let requests = 0;
@@ -885,6 +887,17 @@ if (mode === 'double-fault') {
           expect(role.stop_cause).toBe(
             mode === 'parent-cancel' ? 'cancelled' : 'timed_out',
           );
+          if (mode === 'parent-cancel') {
+            const gradeIds = readdirSync(join(runDir, 'grading'));
+            expect(gradeIds).toHaveLength(1);
+            const grade = JSON.parse(
+              readFileSync(
+                join(runDir, 'grading', gradeIds[0]!, 'grade.json'),
+                'utf8',
+              ),
+            );
+            expect(grade.status).toBe('cancelled');
+          }
         }
         if (mode === 'retry') {
           expect(verdict.gauntlet?.status).toBe('pass');

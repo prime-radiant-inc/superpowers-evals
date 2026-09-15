@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   accessSync,
   constants,
@@ -33,6 +34,7 @@ import {
   type GauntletRoles,
   GauntletRolesSchema,
 } from '../contracts/conversation.ts';
+import type { Connection, PreparedGrade } from '../contracts/grading.ts';
 import {
   type CheckRecord,
   type FinalVerdict,
@@ -41,11 +43,16 @@ import {
   type RunErrorStage,
 } from '../contracts/verdict.ts';
 import { buildRunEconomics } from '../economics.ts';
+import { resolveGauntletLauncher } from '../grading/gauntlet.ts';
 import { readAssessmentAccounting } from '../grading/gauntlet-accounting.ts';
+import { prepareConversationInput } from '../grading/input.ts';
+import { parseRubric } from '../grading/recipe.ts';
+import { runPreparedGrade } from '../grading/service.ts';
+import { allocateInitialGrade } from '../grading/store.ts';
 import type { AtifNormalizationContext } from '../normalize/context.ts';
 import { estimateUsageSidecar } from '../obol/index.ts';
 import { projectConversationStory } from './conversation-input.ts';
-import { invokeGauntletRole } from './gauntlet-role.ts';
+import { invokeGauntletRole, type RoleRecordStore } from './gauntlet-role.ts';
 import { type RunIdentity, writePhase } from './phase.ts';
 
 export type PreparedConversation = {
@@ -162,6 +169,124 @@ function renderedCapture(path: string): string {
     .join('\n')
     .trimEnd();
 }
+
+function definedEnvironment(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) result[key] = value;
+  }
+  return result;
+}
+
+function assessmentRoleStore(runDir: string): RoleRecordStore {
+  const path = join(runDir, 'gauntlet-roles.json');
+  return {
+    read: () =>
+      GauntletRolesSchema.parse(JSON.parse(readFileSync(path, 'utf8')))
+        .assessment,
+    write: (assessment) => {
+      const roles = GauntletRolesSchema.parse(
+        JSON.parse(readFileSync(path, 'utf8')),
+      );
+      roles.assessment = assessment;
+      writeJson(path, roles);
+    },
+  };
+}
+
+function fallbackAssessmentLayer(
+  runDir: string,
+  role: ReturnType<RoleRecordStore['read']>,
+): GauntletLayer {
+  const out = join(runDir, role.out_dir);
+  try {
+    return GauntletLayerSchema.parse({
+      ...JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')),
+      run_id: basename(out),
+      ...(role.process_exit ? { process_exit: role.process_exit } : {}),
+    });
+  } catch {
+    return {
+      status: 'investigate',
+      summary: `Assessment inconclusive: child exit ${JSON.stringify(role.process_exit)}`,
+      reasoning: 'No valid allocated assessment result',
+      run_id: basename(out),
+      ...(role.process_exit ? { process_exit: role.process_exit } : {}),
+    };
+  }
+}
+
+function initialConnection(
+  model: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Connection {
+  const endpoint = env['ANTHROPIC_BASE_URL'];
+  return {
+    model,
+    api: 'anthropic',
+    endpoint: endpoint === undefined || endpoint.length === 0 ? null : endpoint,
+  };
+}
+
+function initialPreparedGrade(args: {
+  allocation: ReturnType<typeof allocateInitialGrade>;
+  input: PreparedGrade['input'];
+  rubric: PreparedGrade['rubric'];
+  launcher: string;
+  connection: Connection;
+}): PreparedGrade {
+  const recipe = {
+    schema_version: 1 as const,
+    name: 'conversation-initial-assessment',
+    rubric: 'retained',
+    checks: [
+      {
+        id: 'initial-assessment',
+        checker: 'gauntlet-assess',
+        criteria: args.rubric.criteria.map(
+          (criterion) => criterion.criterion_id,
+        ),
+        timeout_seconds: 120,
+        config: {},
+      },
+    ],
+  };
+  return {
+    allocation: args.allocation,
+    input: args.input,
+    rubric: args.rubric,
+    recipe,
+    recipePath: null,
+    recipeBytes: `${JSON.stringify(recipe, null, 2)}\n`,
+    implementations: [
+      {
+        check_id: 'initial-assessment',
+        kind: 'gauntlet-assess',
+        path: args.launcher,
+        sha256: createHash('sha256')
+          .update(readFileSync(args.launcher))
+          .digest('hex'),
+        source_revision: null,
+        runtime_version: Bun.version,
+      },
+    ],
+    connections: { 'initial-assessment': args.connection },
+  };
+}
+
+function compatibilityAssessmentError(
+  outcome: Awaited<ReturnType<typeof runPreparedGrade>>,
+): string | null {
+  const execution = outcome.grade.checks[0];
+  const error = execution?.error ?? outcome.grade.error;
+  if (error?.startsWith('Gauntlet assessment result is invalid:')) {
+    return 'Assessment inconclusive: missing or inconsistent criteria';
+  }
+  return error ?? null;
+}
+
 function observedStartupEvidence(
   runDir: string,
   conversationOut: string,
@@ -468,54 +593,63 @@ async function runConversation(a: PreparedConversation): Promise<FinalVerdict> {
     }
     stage = 'gauntlet';
     writePhase(a.runDir, 'agent', a.identity);
-    const out = join(a.runDir, roles.assessment.out_dir);
     let assessmentError: string | null = null;
+    let gradingOutcome: Awaited<ReturnType<typeof runPreparedGrade>> | null =
+      null;
     try {
-      roles.assessment = await invokeGauntletRole({
-        role: 'assessment',
-        binary: a.gauntletBin,
-        argv: [
-          'assess',
-          rubric,
-          '--evidence-root',
-          evidenceRoot,
-          '--evidence-index',
-          join(evidenceRoot, 'index.json'),
-          '--out',
-          out,
-          '--model',
-          `agent=${a.graderModel}`,
-          '--max-time',
-          '2m',
-        ],
-        runDir: a.runDir,
-        env: a.envBase,
-        deadlineMs: 120000,
-        shouldStop: a.shouldStop,
+      const input = prepareConversationInput(a.runDir);
+      const fullRubric = parseRubric(
+        readFileSync(join(a.runDir, 'conversation-input/rubric.md'), 'utf8'),
+      );
+      const environment = definedEnvironment(a.envBase);
+      const launcher = resolveGauntletLauncher(a.gauntletBin, environment);
+      const connection = initialConnection(a.graderModel, a.envBase);
+      const allocation = allocateInitialGrade(a.runDir);
+      const prepared = initialPreparedGrade({
+        allocation,
+        input,
+        rubric: fullRubric,
+        launcher,
+        connection,
       });
+      const signal = new AbortController();
+      const stopPoll = setInterval(() => {
+        if (a.shouldStop()) signal.abort();
+      }, 20);
+      try {
+        gradingOutcome = await runPreparedGrade(prepared, {
+          gauntletBin: launcher,
+          envForCheck: () => environment,
+          connectionForCheck: () => connection,
+          signal: signal.signal,
+          initialGauntlet: {
+            roleStore: assessmentRoleStore(a.runDir),
+            outputDir: join(a.runDir, roles.assessment.out_dir),
+            deadlineMs: 120000,
+            maxTime: '2m',
+            shouldStop: a.shouldStop,
+          },
+        });
+      } finally {
+        clearInterval(stopPoll);
+      }
+      assessmentError = compatibilityAssessmentError(gradingOutcome);
     } catch (error) {
       assessmentError = error instanceof Error ? error.message : String(error);
-      roles.assessment = GauntletRolesSchema.parse(
-        JSON.parse(readFileSync(join(a.runDir, 'gauntlet-roles.json'), 'utf8')),
-      ).assessment;
     }
+    roles.assessment = GauntletRolesSchema.parse(
+      JSON.parse(readFileSync(join(a.runDir, 'gauntlet-roles.json'), 'utf8')),
+    ).assessment;
+    if (
+      gradingOutcome !== null &&
+      gradingOutcome.gauntlet !== null &&
+      gradingOutcome.gauntlet.gauntlet !== null
+    )
+      gauntlet = gradingOutcome.gauntlet.gauntlet;
+    else gauntlet = fallbackAssessmentLayer(a.runDir, roles.assessment);
     const processExit = roles.assessment.process_exit;
-    try {
-      gauntlet = GauntletLayerSchema.parse({
-        ...JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')),
-        run_id: basename(out),
-        ...(processExit ? { process_exit: processExit } : {}),
-      });
-    } catch {
-      gauntlet = {
-        status: 'investigate',
-        summary: `Assessment inconclusive: child exit ${JSON.stringify(processExit)}`,
-        reasoning: 'No valid allocated assessment result',
-        run_id: basename(out),
-        ...(processExit ? { process_exit: processExit } : {}),
-      };
-    }
-    if (roles.assessment.stop_cause === 'cancelled' || (await stopRequested()))
+    const parentStopped = await stopRequested();
+    if (roles.assessment.stop_cause === 'cancelled' || parentStopped)
       return stopped();
     if (assessmentError !== null) return fail('gauntlet', assessmentError);
     const expectedExit = gauntlet.status === 'pass' ? 0 : 1;

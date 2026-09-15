@@ -63,6 +63,12 @@ export type GradeRuntime = {
   initialGauntlet?: {
     roleStore: RoleRecordStore;
     outputDir: string;
+    /** Preserve the normal runner's pre-service assessment allowance. */
+    deadlineMs?: number;
+    /** Preserve the normal runner's exact Gauntlet duration spelling. */
+    maxTime?: string;
+    /** Observe the normal runner's parent stop while the role is owned. */
+    shouldStop?: () => boolean;
   };
   /** Internal cache populated by the service's provider-free preflight. */
   assessmentContractProbes?: ReadonlyMap<
@@ -153,6 +159,24 @@ function message(error: unknown): string {
 
 function now(): string {
   return new Date().toISOString();
+}
+
+function durationMilliseconds(value: string): number | null {
+  const match = /^(\d+)(ms|s|m|h)?$/.exec(value);
+  if (match === null) return null;
+  const amount = Number(match[1]);
+  const multiplier =
+    match[2] === 'ms'
+      ? 1
+      : match[2] === 's'
+        ? 1000
+        : match[2] === 'm'
+          ? 60_000
+          : match[2] === 'h'
+            ? 3_600_000
+            : 1000;
+  const milliseconds = amount * multiplier;
+  return Number.isSafeInteger(milliseconds) ? milliseconds : null;
 }
 
 function sha256(bytes: Buffer | string): string {
@@ -570,6 +594,26 @@ function assertInitialCompatibility(
   }
   const initial = runtime.initialGauntlet;
   if (initial === undefined) return;
+  const check = prepared.recipe.checks[0];
+  if (check === undefined || prepared.recipe.checks.length !== 1) {
+    throw new Error(
+      'initial Gauntlet compatibility requires a single-check recipe',
+    );
+  }
+  const timeoutMs = check.timeout_seconds * 1000;
+  if (initial.deadlineMs !== undefined && initial.deadlineMs !== timeoutMs) {
+    throw new Error(
+      'initial Gauntlet deadline override must equal the frozen check timeout',
+    );
+  }
+  if (
+    initial.maxTime !== undefined &&
+    durationMilliseconds(initial.maxTime) !== timeoutMs
+  ) {
+    throw new Error(
+      'initial Gauntlet duration override must equal the frozen check timeout',
+    );
+  }
   const role = GauntletRoleRecordSchema.parse(initial.roleStore.read());
   const expectedOutput = resolve(join(sourceRoot, role.out_dir));
   if (resolve(initial.outputDir) !== expectedOutput) {
@@ -819,6 +863,15 @@ export async function runPreparedGrade(
                   roleStore: runtime.initialGauntlet.roleStore,
                   outputDir: runtime.initialGauntlet.outputDir,
                   initialAllocation: true,
+                  ...(runtime.initialGauntlet.deadlineMs === undefined
+                    ? {}
+                    : { deadlineMs: runtime.initialGauntlet.deadlineMs }),
+                  ...(runtime.initialGauntlet.maxTime === undefined
+                    ? {}
+                    : { maxTime: runtime.initialGauntlet.maxTime }),
+                  ...(runtime.initialGauntlet.shouldStop === undefined
+                    ? {}
+                    : { shouldStop: runtime.initialGauntlet.shouldStop }),
                 }
               : {}),
           });
@@ -890,9 +943,10 @@ export async function runPreparedGrade(
       evidence: [],
     };
   });
-  const status: GradeRecord['status'] = runtime.signal.aborted
-    ? 'cancelled'
-    : 'completed';
+  const status: GradeRecord['status'] =
+    runtime.signal.aborted || stopCause === 'cancelled'
+      ? 'cancelled'
+      : 'completed';
   const grade = gradeRecord({
     allocation: frozen.allocation,
     input: sourceRefFromInput(frozen.input, frozen.allocation.sourcePath),
