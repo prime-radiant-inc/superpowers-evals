@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
@@ -294,6 +295,10 @@ if (mode !== 'zero-response' && mode !== 'empty-assessment-history') {
     join(out, 'usage.jsonl'),
     mode === 'missing-known-usage' ? '' : usageText,
   );
+  if (mode === 'unreadable-assessment-history') {
+    rmSync(join(out, 'assessment-attempts.jsonl'), { force: true });
+    mkdirSync(join(out, 'assessment-attempts.jsonl'));
+  }
 }
 if (mode !== 'missing-marker') {
   const operational = mode === 'conversion-error';

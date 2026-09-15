@@ -171,6 +171,22 @@ for (const [mode, status, final, exit] of [
       economics.gauntlet?.roles?.assessment.usage?.est_cost_usd,
     ).toBeGreaterThan(0);
   }, 30_000);
+
+test('an unreadable started assessment journal fails the normal accounting gate without raw pricing fallback', async () => {
+  const args = setup('unreadable-assessment-history');
+  args.maxTime = '15s';
+  writeFileSync(join(args.scenarioDir, 'oracle.cjs'), 'process.exit(0)');
+  const verdict = await runPreparedConversation(args);
+  expect(verdict.final).toBe('indeterminate');
+  expect(verdict.error).toEqual({
+    stage: 'gauntlet',
+    message: 'Assessment accounting unavailable',
+  });
+  expect(verdict.economics?.['gauntlet']).toMatchObject({
+    roles: { assessment: { status: 'started', usage: null } },
+  });
+}, 30_000);
+
 for (const checkerPresent of [true, false])
   test(`Python scenario checker ${checkerPresent ? 'evaluates the subject' : 'fails closed when missing'}`, async () => {
     const args = setup();

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -6,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,8 +16,10 @@ import type { CheckerInput } from '../src/contracts/grading.ts';
 import { inventoryLogicalEvidence } from '../src/grading/files.ts';
 import {
   requireAssessmentContract,
+  resolveGauntletLauncher,
   runGauntletCheck,
 } from '../src/grading/gauntlet.ts';
+import { readAssessmentAccounting } from '../src/grading/gauntlet-accounting.ts';
 import { parseRubric } from '../src/grading/rubric.ts';
 
 const roots: string[] = [];
@@ -60,11 +64,21 @@ function writeFixture() {
     binary,
     `#!/usr/bin/env bun
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 const mode = process.env.FAKE_MODE ?? 'fail';
 appendFileSync('calls.jsonl', JSON.stringify({ command: process.argv[2] ?? null, args: process.argv.slice(3), hasProviderKey: process.env.ANTHROPIC_API_KEY !== undefined }) + '\\n');
 if (process.argv[2] === 'assess-contract') {
+  if (mode === 'mutate-probe') {
+    const replacement = join(dirname(process.argv[1]), 'replacement.mjs');
+    const self = process.argv[1];
+    if (self !== undefined) copyFileSync(replacement, self);
+  }
+  if (mode === 'probe-descendant') {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });
+    writeFileSync('probe-child.pid', String(child.pid));
+  }
   if (mode === 'old-contract') process.stdout.write(JSON.stringify({ schema_version: 0, structured_criteria: false }));
   else process.stdout.write(JSON.stringify({ schema_version: 1, structured_criteria: true }));
   process.exit(mode === 'bad-contract' ? 1 : 0);
@@ -77,8 +91,8 @@ const runId = basename(out);
 const cardId = readFileSync(rubricPath, 'utf8').match(/^id:\\s*(.+)$/m)?.[1]?.trim() ?? '';
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'run.jsonl'), JSON.stringify({ type: 'llm_request', turn: 1, assessment_request_id: '001' }) + '\\n' + JSON.stringify({ type: 'llm_response', turn: 1, assessment_request_id: '001' }) + '\\n' + JSON.stringify({ type: 'run_end', usage: { turns: 1 } }) + '\\n');
-writeFileSync(join(out, 'assessment-attempts.jsonl'), JSON.stringify({ schema_version: 1, event: 'admission', assessment_request_id: '001', assessment_attempt_id: '001', timestamp_ms: 100, outcome: 'admitted', provider: 'anthropic', model: 'offline' }) + '\\n' + JSON.stringify({ schema_version: 1, event: 'settlement', assessment_request_id: '001', assessment_attempt_id: '001', timestamp_ms: 110, outcome: 'response', usage: mode === 'incomplete-usage' ? 'not_returned' : 'recorded', ...(mode === 'incomplete-usage' ? { usage_unavailable: 'api_error' } : {}), accounting_failure: false, capture: 'disabled' }) + '\\n');
-if (mode !== 'incomplete-usage') writeFileSync(join(out, 'usage.jsonl'), JSON.stringify({ type: 'obol.usage', v: '2026-06-08', provider: 'anthropic', model: 'offline', assessment_attempt_id: '001', assessment_request_id: '001', usage: { input_tokens: 12, output_tokens: 5 } }) + '\\n');
+writeFileSync(join(out, 'assessment-attempts.jsonl'), JSON.stringify({ schema_version: 1, event: 'admission', assessment_request_id: '001', assessment_attempt_id: '001', timestamp_ms: 100, outcome: 'admitted', provider: 'anthropic', model: 'anthropic.claude-sonnet-5' }) + '\\n' + JSON.stringify({ schema_version: 1, event: 'settlement', assessment_request_id: '001', assessment_attempt_id: '001', timestamp_ms: 110, outcome: 'response', usage: mode === 'incomplete-usage' ? 'not_returned' : 'recorded', ...(mode === 'incomplete-usage' ? { usage_unavailable: 'api_error' } : {}), accounting_failure: false, capture: 'disabled' }) + '\\n');
+if (mode !== 'incomplete-usage') writeFileSync(join(out, 'usage.jsonl'), JSON.stringify({ type: 'obol.usage', v: '2026-06-08', provider: 'anthropic', model: 'anthropic.claude-sonnet-5', assessment_attempt_id: '001', assessment_request_id: '001', usage: { input_tokens: 12, output_tokens: 5 } }) + '\\n');
 const status = mode === 'fail' ? 'fail' : 'pass';
 const verdict = mode === 'fail' ? 'fail' : 'pass';
 const row = { criterion: 'The review identifies the known defect', verdict, evidence: 'output/review.txt', observation: mode === 'fail' ? 'Required finding omitted' : 'Required finding is present', basis: 'Compared the retained review with the criterion', limitations: 'Only the retained review was available', references: ['output/review.txt'] };
@@ -108,6 +122,62 @@ else process.exit(status === 'pass' ? 0 : 1);
     deadline_at_ms: Date.now() + 7_000,
   });
   return { root, binary, rubric, checkDir, evidenceRoot, input };
+}
+
+function writeAccountingFixture(
+  root: string,
+  models: readonly string[],
+): { outDir: string; scratchDir: string } {
+  const outDir = join(root, `accounting-${models.length}`);
+  const scratchDir = join(root, `accounting-scratch-${models.length}`);
+  mkdirSync(outDir, { recursive: true });
+  const logical = [
+    { type: 'llm_request', turn: 1, assessment_request_id: '001' },
+    { type: 'llm_response', turn: 1, assessment_request_id: '001' },
+    { type: 'run_end', usage: { turns: 1 } },
+  ];
+  const attempts: unknown[] = [];
+  const usage: unknown[] = [];
+  for (const [index, model] of models.entries()) {
+    const attempt = String(index + 1).padStart(3, '0');
+    const identity = {
+      assessment_request_id: '001',
+      assessment_attempt_id: attempt,
+    };
+    attempts.push({
+      schema_version: 1,
+      event: 'admission',
+      ...identity,
+      timestamp_ms: 100 + index,
+      outcome: 'admitted',
+      provider: 'anthropic',
+      model,
+    });
+    attempts.push({
+      schema_version: 1,
+      event: 'settlement',
+      ...identity,
+      timestamp_ms: 110 + index,
+      outcome: 'response',
+      usage: 'recorded',
+      accounting_failure: false,
+      capture: 'disabled',
+    });
+    usage.push({
+      type: 'obol.usage',
+      v: '2026-06-08',
+      provider: 'anthropic',
+      model,
+      ...identity,
+      usage: { input_tokens: 12, output_tokens: 5 },
+    });
+  }
+  const lines = (rows: readonly unknown[]) =>
+    `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`;
+  writeFileSync(join(outDir, 'run.jsonl'), lines(logical));
+  writeFileSync(join(outDir, 'assessment-attempts.jsonl'), lines(attempts));
+  writeFileSync(join(outDir, 'usage.jsonl'), lines(usage));
+  return { outDir, scratchDir };
 }
 
 function env(mode: string): Record<string, string> {
@@ -164,6 +234,28 @@ test('accepts a structured semantic fail with exit 1 and preserves raw files', a
   ).toBe(true);
 });
 
+for (const [label, models] of [
+  ['wholly unpriced', ['offline']],
+  ['mixed priced and unpriced', ['anthropic.claude-sonnet-5', 'offline']],
+] as const)
+  test(`${label} usage keeps known spend but is not complete pricing`, async () => {
+    const f = writeFixture();
+    const accountingFixture = writeAccountingFixture(f.root, models);
+    const accounting = await readAssessmentAccounting(
+      accountingFixture.outDir,
+      true,
+      accountingFixture.scratchDir,
+    );
+    expect(accounting.reconciliation?.reportEligible).toBe(true);
+    expect(accounting.reconciliation?.complete).toBe(true);
+    expect(accounting.usage.value).not.toBeNull();
+    expect(accounting.usage.complete).toBe(false);
+    expect(accounting.usage.value?.unpriced_models).toContain('offline');
+    if (label === 'mixed priced and unpriced')
+      expect(accounting.usage.value?.est_cost_usd).toBeGreaterThan(0);
+    else expect(accounting.usage.value?.est_cost_usd).toBeNull();
+  });
+
 test('allocates distinct assessment run identities for successive checks', async () => {
   const f = writeFixture();
   const first = await runGauntletCheck({
@@ -207,6 +299,115 @@ test('old contract refuses before assessment launch', async () => {
     .split('\n')
     .map((line) => JSON.parse(line));
   expect(calls.map((call) => call.command)).toEqual(['assess-contract']);
+});
+
+test('resolves a bare launcher against the supplied PATH and binds its identity', async () => {
+  const f = writeFixture();
+  const source = readFileSync(f.binary);
+  const execution = await runGauntletCheck({
+    binary: basename(f.binary),
+    rubric: f.rubric,
+    context: {
+      input: f.input('invocation-path'),
+      checkDir: f.checkDir,
+      env: {
+        ...env('fail'),
+        PATH: `${dirname(f.binary)}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      },
+      expectedImplementation: {
+        path: f.binary,
+        sha256: createHash('sha256').update(source).digest('hex'),
+      },
+      signal: new AbortController().signal,
+    },
+  });
+  expect(execution.status).toBe('completed');
+  expect(execution.role.process_exit).toEqual({ code: 1, signal: null });
+});
+
+test('canonicalizes the first bun-link-style PATH symlink launcher', async () => {
+  const f = writeFixture();
+  const binDir = join(f.root, 'bin');
+  mkdirSync(binDir);
+  symlinkSync(f.binary, join(binDir, 'gauntlet'));
+  const runtimeEnv = {
+    ...env('fail'),
+    PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
+  };
+  expect(resolveGauntletLauncher('gauntlet', runtimeEnv, f.checkDir)).toBe(
+    f.binary,
+  );
+  const source = readFileSync(f.binary);
+  const execution = await runGauntletCheck({
+    binary: 'gauntlet',
+    rubric: f.rubric,
+    context: {
+      input: f.input('invocation-bun-link'),
+      checkDir: f.checkDir,
+      env: runtimeEnv,
+      expectedImplementation: {
+        path: f.binary,
+        sha256: createHash('sha256').update(source).digest('hex'),
+      },
+      signal: new AbortController().signal,
+    },
+  });
+  expect(execution.status).toBe('completed');
+  expect(execution.role.process_exit).toEqual({ code: 1, signal: null });
+});
+
+test('revalidates the frozen launcher after the asynchronous contract probe', async () => {
+  const f = writeFixture();
+  writeFileSync(
+    join(f.root, 'replacement.mjs'),
+    '#!/usr/bin/env bun\nprocess.exit(42);\n',
+    { mode: 0o755 },
+  );
+  const source = readFileSync(f.binary);
+  const execution = await runGauntletCheck({
+    binary: f.binary,
+    rubric: f.rubric,
+    context: {
+      input: f.input('invocation-mutation'),
+      checkDir: f.checkDir,
+      env: env('mutate-probe'),
+      expectedImplementation: {
+        path: f.binary,
+        sha256: createHash('sha256').update(source).digest('hex'),
+      },
+      signal: new AbortController().signal,
+    },
+  });
+  expect(execution.status).toBe('errored');
+  expect(execution.error).toContain('digest');
+  const calls = readFileSync(join(f.checkDir, 'calls.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(calls.map((call) => call.command)).toEqual(['assess-contract']);
+});
+
+test('owned contract probing settles a descendant that retains the probe descriptors', async () => {
+  const f = writeFixture();
+  let pid: number | undefined;
+  try {
+    await expect(
+      requireAssessmentContract(f.binary, env('probe-descendant'), f.checkDir),
+    ).resolves.toBeUndefined();
+    const childPid = Number(
+      readFileSync(join(f.checkDir, 'probe-child.pid'), 'utf8'),
+    );
+    pid = childPid;
+    expect(() => process.kill(childPid, 0)).toThrow();
+  } finally {
+    if (pid !== undefined) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* The owned probe already settled the fixture child. */
+      }
+    }
+  }
 });
 
 for (const mode of ['malformed', 'timeout', 'incomplete-usage'] as const)

@@ -2,11 +2,23 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join, relative, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  basename,
+  delimiter,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { z } from 'zod';
 import {
   type CheckerExecution,
@@ -34,7 +46,7 @@ import {
   type AssessmentAccountingResult,
   readAssessmentAccounting,
 } from './gauntlet-accounting.ts';
-import type { OwnedProcessResult } from './process.ts';
+import { type OwnedProcessResult, runOwnedProcess } from './process.ts';
 import { parseRubric, splitRubric } from './rubric.ts';
 import { assertCheckerInput } from './validate.ts';
 
@@ -59,6 +71,17 @@ const ContractSchema = z
     structured_criteria: z.literal(true),
   })
   .strict();
+
+/** A contract probe failed after launch; cleanup is an owned-process fact. */
+export class AssessmentContractProbeError extends Error {
+  readonly cleanup_complete: boolean;
+
+  constructor(message: string, cleanupComplete: boolean) {
+    super(message);
+    this.name = 'AssessmentContractProbeError';
+    this.cleanup_complete = cleanupComplete;
+  }
+}
 
 /** The structured fields retained by the reviewed Gauntlet assessor. */
 export const AssessmentCriterionSchema = z
@@ -166,6 +189,53 @@ function providerFreeEnvironment(
   return safe;
 }
 
+function pathSelector(binary: string): boolean {
+  return isAbsolute(binary) || binary.includes('/') || binary.includes('\\');
+}
+
+function executableTarget(candidate: string): string | null {
+  let target: string;
+  try {
+    target = realpathSync(candidate);
+  } catch {
+    return null;
+  }
+  const stat = lstatSync(target, { throwIfNoEntry: false });
+  if (stat === undefined || !stat.isFile() || (stat.mode & 0o111) === 0) {
+    return null;
+  }
+  return target;
+}
+
+/** Resolve the launcher once through the caller's explicit runtime PATH. */
+export function resolveGauntletLauncher(
+  binary: string,
+  env: Readonly<Record<string, string>>,
+  cwd = process.cwd(),
+): string {
+  if (binary.length === 0) throw new Error('Gauntlet launcher is empty');
+  if (pathSelector(binary)) {
+    const selected = executableTarget(resolve(cwd, binary));
+    if (selected !== null) return selected;
+    throw new Error(`Gauntlet launcher '${binary}' is not executable`);
+  }
+  const pathValue = env['PATH'];
+  if (pathValue === undefined)
+    throw new Error('Gauntlet launcher requires an explicit PATH');
+  for (const entry of pathValue.split(delimiter)) {
+    const directory =
+      entry === ''
+        ? resolve(cwd)
+        : isAbsolute(entry)
+          ? entry
+          : resolve(cwd, entry);
+    const candidate = resolve(directory, binary);
+    const selected = executableTarget(candidate);
+    if (selected !== null) return selected;
+  }
+  throw new Error(`Gauntlet launcher '${binary}' was not found on PATH`);
+}
+
 /**
  * Verify the producer's offline structured-result protocol. This command is
  * deliberately run before any assess invocation and receives no provider
@@ -176,87 +246,71 @@ export async function requireAssessmentContract(
   env: Readonly<Record<string, string>>,
   cwd = process.cwd(),
 ): Promise<void> {
-  const { spawn } = await import('node:child_process');
-  const child = spawn(binary, ['assess-contract'], {
-    cwd,
-    env: providerFreeEnvironment(env),
-    shell: false,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const launcher = resolveGauntletLauncher(binary, env, cwd);
+  const scratch = mkdtempSync(join(tmpdir(), 'quorum-assessment-contract-'));
+  const stdoutPath = join(scratch, 'stdout.log');
+  const stderrPath = join(scratch, 'stderr.log');
+  let result: OwnedProcessResult;
   let stdout = '';
   let stderr = '';
-  child.stdout?.setEncoding('utf8');
-  child.stderr?.setEncoding('utf8');
-  child.stdout?.on('data', (chunk: string) => {
-    stdout += chunk;
-  });
-  child.stderr?.on('data', (chunk: string) => {
-    stderr += chunk;
-  });
-
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* The child may have exited at the timeout boundary. */
-      }
-      rejectPromise(new Error('Gauntlet assessment contract probe timed out'));
-    }, 5_000);
-    const reject = (error: unknown): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      rejectPromise(error instanceof Error ? error : new Error(String(error)));
-    };
-    child.once('error', reject);
-    child.once('close', (code, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (signal !== null || code !== 0) {
-        rejectPromise(
-          new Error(
-            `Gauntlet assessment contract probe exited with ${signal ?? `code ${code}`}${stderr.trim() ? `: ${stderr.trim()}` : ''}`,
-          ),
-        );
-        return;
-      }
-      let value: unknown;
-      try {
-        value = JSON.parse(stdout.trim());
-      } catch (error: unknown) {
-        rejectPromise(
-          new Error(
-            `Gauntlet assessment contract output is not JSON: ${message(error)}`,
-          ),
-        );
-        return;
-      }
-      try {
-        ContractSchema.parse(value);
-      } catch (error: unknown) {
-        rejectPromise(
-          new Error(
-            `Gauntlet assessment contract is unsupported: ${message(error)}`,
-          ),
-        );
-        return;
-      }
-      resolvePromise();
+  try {
+    result = await runOwnedProcess({
+      executable: launcher,
+      argv: ['assess-contract'],
+      cwd,
+      env: providerFreeEnvironment(env),
+      stdoutPath,
+      stderrPath,
+      deadlineAtMs: Date.now() + 5_000,
+      signal: new AbortController().signal,
     });
-  });
+    stdout = readFileSync(stdoutPath, 'utf8');
+    stderr = readFileSync(stderrPath, 'utf8');
+    if (!result.cleanup_complete) {
+      throw new AssessmentContractProbeError(
+        'Gauntlet assessment contract probe cleanup did not complete',
+        false,
+      );
+    }
+    if (result.stop !== null) {
+      throw new AssessmentContractProbeError(
+        `Gauntlet assessment contract probe ${result.stop}`,
+        true,
+      );
+    }
+    if (result.signal !== null || result.code !== 0) {
+      throw new Error(
+        `Gauntlet assessment contract probe exited with ${result.signal ?? `code ${result.code}`}${stderr.trim() ? `: ${stderr.trim()}` : ''}`,
+      );
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(stdout.trim());
+    } catch (error: unknown) {
+      throw new Error(
+        `Gauntlet assessment contract output is not JSON: ${message(error)}`,
+      );
+    }
+    try {
+      ContractSchema.parse(value);
+    } catch (error: unknown) {
+      throw new Error(
+        `Gauntlet assessment contract is unsupported: ${message(error)}`,
+      );
+    }
+  } finally {
+    // Diagnostics are only a bounded probe transport; producer evidence starts
+    // at the later assess invocation and remains under its allocated output.
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 function verifyImplementation(
-  binary: string,
+  launcher: string,
   expected: CheckContext['expectedImplementation'],
+  cwd: string,
 ): void {
-  if (expected === undefined) return;
-  const selected = resolve(binary);
+  const selected = resolve(launcher);
   const stat = lstatSync(selected, { throwIfNoEntry: false });
   if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error(`Gauntlet executable is not a regular file: ${selected}`);
@@ -264,7 +318,8 @@ function verifyImplementation(
   if ((stat.mode & 0o111) === 0) {
     throw new Error(`Gauntlet executable is not executable: ${selected}`);
   }
-  if (resolve(expected.path) !== selected) {
+  if (expected === undefined) return;
+  if (resolve(cwd, expected.path) !== selected) {
     throw new Error(
       'Gauntlet executable does not match frozen implementation path',
     );
@@ -621,12 +676,18 @@ export async function runGauntletCheck(args: {
 
   const rubricPath = join(checkDir, 'rubric.md');
   const evidenceIndexPath = join(checkDir, 'evidence-index.json');
+  let launcher: string;
   try {
     writeFileSync(rubricPath, rendered.raw, { mode: 0o600 });
     writePrivateJson(evidenceIndexPath, {
       files: input.inventory.map((file) => file.path),
     });
-    verifyImplementation(args.binary, args.context.expectedImplementation);
+    launcher = resolveGauntletLauncher(args.binary, args.context.env, checkDir);
+    verifyImplementation(
+      launcher,
+      args.context.expectedImplementation,
+      checkDir,
+    );
   } catch (error: unknown) {
     return execution(checkId, initialRole, emptyAccounting(), 'errored', {
       error: `Gauntlet checker preparation failed: ${message(error)}`,
@@ -658,14 +719,43 @@ export async function runGauntletCheck(args: {
   }
 
   try {
-    await requireAssessmentContract(args.binary, args.context.env, checkDir);
+    await requireAssessmentContract(launcher, args.context.env, checkDir);
+  } catch (error: unknown) {
+    const cleanupComplete =
+      typeof error === 'object' &&
+      error !== null &&
+      'cleanup_complete' in error &&
+      typeof error.cleanup_complete === 'boolean'
+        ? error.cleanup_complete
+        : true;
+    return execution(
+      checkId,
+      currentRole(store, initialRole),
+      emptyAccounting(),
+      'errored',
+      { error: message(error), cleanupComplete },
+    );
+  }
+
+  // The contract probe is asynchronous. Re-authenticate the same resolved
+  // launcher immediately before the provider-backed assessment starts so a
+  // replacement during the probe cannot cross the frozen implementation
+  // boundary.
+  try {
+    verifyImplementation(
+      launcher,
+      args.context.expectedImplementation,
+      checkDir,
+    );
   } catch (error: unknown) {
     return execution(
       checkId,
       currentRole(store, initialRole),
       emptyAccounting(),
       'errored',
-      { error: message(error) },
+      {
+        error: `Gauntlet launcher changed after contract probe: ${message(error)}`,
+      },
     );
   }
 
@@ -693,7 +783,7 @@ export async function runGauntletCheck(args: {
   try {
     const roleArgs: RoleProcessArgs = {
       role: 'assessment',
-      binary: args.binary,
+      binary: launcher,
       argv: [
         'assess',
         rubricPath,

@@ -594,11 +594,14 @@ export async function runPreparedConversation(
           })();
     if (
       accounting !== null &&
-      accounting.reconciliation !== null &&
-      !accounting.reconciliation.reportEligible &&
+      (accounting.reconciliation === null ||
+        !accounting.reconciliation.reportEligible) &&
       verdict.error === null
     ) {
-      const message = `Assessment accounting incomplete: ${accounting.reconciliation.error ?? 'missing completed logical history'}`;
+      const message =
+        accounting.reconciliation === null
+          ? 'Assessment accounting unavailable'
+          : `Assessment accounting incomplete: ${accounting.reconciliation.error ?? 'missing completed logical history'}`;
       verdict = {
         ...verdict,
         ...compose({
@@ -614,12 +617,15 @@ export async function runPreparedConversation(
     // known rows even when the raw tail or sibling identities are invalid.
     // Producer artifacts remain untouched; this is not a second usage ledger.
     const measured = await buildRunEconomics(a.runDir, async (path) => {
-      if (
-        accounting !== null &&
-        accounting.knownUsagePath !== null &&
-        path === join(out, 'usage.jsonl')
-      )
-        return accounting.usage.value;
+      if (accounting !== null && path === join(out, 'usage.jsonl')) {
+        // Never let an unreadable or failed projection fall back to the raw
+        // assessment sidecar; that bypasses the physical/logical eligibility
+        // gate above. A null result still lets economics retain other roles.
+        return accounting.reconciliation === null ||
+          accounting.knownUsagePath === null
+          ? null
+          : accounting.usage.value;
+      }
       return estimateUsageSidecar(path);
     });
     economics =

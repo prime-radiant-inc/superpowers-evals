@@ -85,10 +85,19 @@ export async function readAssessmentAccounting(
     pricingError = errorMessage(error);
   }
 
+  // A non-null Obol value can still contain known tokens whose model rates are
+  // absent. Keep that value for known-cost reporting, while making the
+  // completeness flag useful to callers that need all retained spend priced.
+  const pricingComplete =
+    value !== null &&
+    value.est_cost_usd !== null &&
+    value.unpriced_models.length === 0 &&
+    Object.values(value.models).every((model) => model.est_cost_usd !== null);
+
   return {
     usage: {
       value,
-      complete: reconciliation.complete && value !== null,
+      complete: reconciliation.complete && pricingComplete,
     },
     reconciliation,
     knownUsagePath,
