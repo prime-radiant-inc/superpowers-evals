@@ -14,11 +14,12 @@ import { parseRubric, splitRubric } from './rubric.ts';
 
 export { parseRubric, splitRubric };
 
-export function loadRecipe(path: string): Recipe {
+/** Parse and resolve an already-admitted recipe byte string. */
+export function loadRecipeBytes(path: string, bytes: string): Recipe {
   const absolutePath = resolve(path);
   let raw: unknown;
   try {
-    raw = parseYaml(readFileSync(absolutePath, 'utf8'));
+    raw = parseYaml(bytes);
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`cannot load grading recipe ${absolutePath}: ${reason}`);
@@ -44,6 +45,18 @@ export function loadRecipe(path: string): Recipe {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`invalid grading recipe ${absolutePath}: ${reason}`);
   }
+}
+
+export function loadRecipe(path: string): Recipe {
+  const absolutePath = resolve(path);
+  let bytes: string;
+  try {
+    bytes = readFileSync(absolutePath, 'utf8');
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`cannot load grading recipe ${absolutePath}: ${reason}`);
+  }
+  return loadRecipeBytes(absolutePath, bytes);
 }
 
 export function validateAssignments(recipe: Recipe, rubric: Rubric): void {

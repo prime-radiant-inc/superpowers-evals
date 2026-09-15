@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { PreparedGrade } from '../src/contracts/grading.ts';
+import { deleteProcessEnv, setProcessEnv } from '../src/env.ts';
 import type { RoleRecordStore } from '../src/grading/gauntlet.ts';
 import { prepareConversationInput } from '../src/grading/input.ts';
 import { parseRubric } from '../src/grading/recipe.ts';
@@ -52,6 +53,48 @@ function writeRecipe(
     ].join('\n'),
   );
   return recipePath;
+}
+
+function writeProviderGauntlet(
+  fixture: ReturnType<typeof createGradingFixture>,
+): string {
+  const path = join(fixture.root, 'provider-gauntlet.mjs');
+  writeFileSync(
+    path,
+    `#!/usr/bin/env bun
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+const command = process.argv[2];
+const args = process.argv.slice(3);
+const calls = ${JSON.stringify(join(fixture.root, 'provider-calls.log'))};
+appendFileSync(calls, command + '\\n');
+if (command === 'assess-contract') {
+  process.stdout.write(JSON.stringify({ schema_version: 1, structured_criteria: true }));
+  process.exit(0);
+}
+if (command !== 'assess') process.exit(2);
+const out = args[args.indexOf('--out') + 1];
+const rubricPath = args[0];
+if (out === undefined || rubricPath === undefined) process.exit(2);
+mkdirSync(out, { recursive: true });
+const runId = basename(out);
+if (process.env.ANTHROPIC_API_KEY === 'auth-error') {
+  const provider = { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } };
+  writeFileSync(join(out, 'run.jsonl'), JSON.stringify({ type: 'run_error', error: { message: '401 ' + JSON.stringify(provider) } }) + '\\n');
+  writeFileSync(join(out, 'assessment-completion.json'), JSON.stringify({ schema_version: 1, run_id: runId, status: 'errored', reason: 'provider rejected assessment', terminal_at: new Date().toISOString(), accepted_report_sha256: null }));
+  process.exit(1);
+}
+const criteria = [...readFileSync(rubricPath, 'utf8').matchAll(/^- (.+)$/gm)].map((match) => match[1]);
+const result = { schemaVersion: 5, runId, scenario: 'fixture-review', status: 'pass', summary: 'Assessed', reasoning: 'Retained evidence', criteria: criteria.map((criterion) => ({ criterion, verdict: 'pass', evidence: 'output/review.txt', observation: 'Observed retained output', basis: 'Compared against retained evidence', limitations: '', references: ['output/review.txt'] })), evidence: { screenshots: [], log: 'assessment.log' }, duration_ms: 1 };
+const bytes = JSON.stringify(result);
+writeFileSync(join(out, 'result.json'), bytes);
+writeFileSync(join(out, 'assessment-completion.json'), JSON.stringify({ schema_version: 1, run_id: runId, status: 'completed', reason: 'Accepted report', terminal_at: new Date().toISOString(), accepted_report_sha256: await import('node:crypto').then(({ createHash }) => createHash('sha256').update(bytes).digest('hex')) }));
+process.exit(0);
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(path, 0o755);
+  return path;
 }
 
 function passChecker(): string {
@@ -153,8 +196,8 @@ test('retains a supported failing check beside a timed out check and preserves n
       'split-recipe.yaml',
       checker,
       [
-        '  - id: check-fail\n    checker: $CHECKER\n    criteria: [criterion-001]\n    timeout_seconds: 5\n    config: {}',
         '  - id: check-timeout\n    checker: $CHECKER\n    criteria: [criterion-002]\n    timeout_seconds: 0.2\n    config: {}',
+        '  - id: check-fail\n    checker: $CHECKER\n    criteria: [criterion-001]\n    timeout_seconds: 5\n    config: {}',
       ].join('\n'),
     );
     const [grade] = await gradeRetainedRuns({
@@ -167,8 +210,8 @@ test('retains a supported failing check beside a timed out check and preserves n
     });
     expect(grade?.summary).toBe('fail');
     expect(grade?.checks.map((check) => check.status)).toEqual([
-      'completed',
       'timed_out',
+      'completed',
     ]);
     expect(grade?.criteria).toEqual(
       expect.arrayContaining([
@@ -198,6 +241,110 @@ test('retains a supported failing check beside a timed out check and preserves n
       { encoding: 'utf8' },
     );
     expect(cli.status).toBe(2);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('typed provider authentication stops later checks and selected sources', async () => {
+  const first = createGradingFixture();
+  const second = createGradingFixture();
+  const keyName = 'TASK6_TEST_ANTHROPIC_KEY';
+  const previousKey = Bun.env[keyName];
+  setProcessEnv(keyName, 'auth-error');
+  try {
+    const checker = writeProviderGauntlet(first);
+    const recipePath = writeRecipe(
+      first,
+      'provider-recipe.yaml',
+      'gauntlet-assess',
+      [
+        '  - id: check-auth\n    checker: $CHECKER\n    credential: provider\n    criteria: [criterion-001]\n    timeout_seconds: 30\n    config: {}',
+        '  - id: check-after\n    checker: $CHECKER\n    credential: provider\n    criteria: [criterion-002]\n    timeout_seconds: 30\n    config: {}',
+      ].join('\n'),
+    );
+    const credentialsPath = join(first.root, 'credentials.yaml');
+    writeFileSync(
+      credentialsPath,
+      [
+        'provider:',
+        '  model: anthropic.claude-sonnet-5',
+        '  harnesses: [gauntlet]',
+        '  api: anthropic',
+        '  auth: api-key',
+        `  api_key_env: ${keyName}`,
+        '',
+      ].join('\n'),
+    );
+    const grades = await gradeRetainedRuns({
+      runPaths: [first.runDir, second.runDir],
+      recipePath,
+      gradesRoot: join(first.root, 'all-grades'),
+      credentialsPath,
+      gauntletBin: checker,
+      signal: new AbortController().signal,
+    });
+    expect(grades).toHaveLength(2);
+    expect(grades[0]?.checks.map((check) => check.status)).toEqual([
+      'errored',
+      'not_started',
+    ]);
+    expect(grades[0]?.error).toContain('provider rejected assessment');
+    expect(grades[1]?.status).toBe('cancelled');
+    expect(
+      grades[1]?.checks.every((check) => check.status === 'cancelled'),
+    ).toBe(true);
+    const calls = readFileSync(join(first.root, 'provider-calls.log'), 'utf8')
+      .trim()
+      .split('\n');
+    expect(calls).toEqual(['assess-contract', 'assess-contract', 'assess']);
+    expect(calls.filter((call) => call === 'assess')).toHaveLength(1);
+    expect(calls.filter((call) => call === 'assess-contract')).toHaveLength(2);
+  } finally {
+    if (previousKey === undefined) deleteProcessEnv(keyName);
+    else setProcessEnv(keyName, previousKey);
+    first.cleanup();
+    second.cleanup();
+  }
+});
+
+test('custom checker provider-like diagnostics remain per-check failures', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const checker = writeChecker(
+      fixture,
+      'diagnostic-then-pass.mjs',
+      [
+        'const input = JSON.parse(await Bun.file(process.env.QUORUM_CHECK_INPUT).text());',
+        "if (input.check_id === 'check-diagnostic') { process.stderr.write('authentication_error: invalid x-api-key'); process.exit(1); }",
+        passChecker().replace(
+          'const input = JSON.parse(await Bun.file(process.env.QUORUM_CHECK_INPUT).text());\n',
+          '',
+        ),
+      ].join('\n'),
+    );
+    const recipePath = writeRecipe(
+      fixture,
+      'diagnostic-recipe.yaml',
+      checker,
+      [
+        '  - id: check-diagnostic\n    checker: $CHECKER\n    criteria: [criterion-001]\n    timeout_seconds: 30\n    config: {}',
+        '  - id: check-after\n    checker: $CHECKER\n    criteria: [criterion-002]\n    timeout_seconds: 30\n    config: {}',
+      ].join('\n'),
+    );
+    const [grade] = await gradeRetainedRuns({
+      runPaths: [fixture.runDir],
+      recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: 'gauntlet',
+      signal: new AbortController().signal,
+    });
+    expect(grade?.status).toBe('completed');
+    expect(grade?.checks.map((check) => check.status)).toEqual([
+      'errored',
+      'completed',
+    ]);
   } finally {
     fixture.cleanup();
   }

@@ -1,16 +1,20 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import {
   type GradeRecord,
   GradeRecordSchema,
   type Json,
 } from '../contracts/grading.ts';
-import { evidenceDigest, inventoryLogicalEvidence } from './files.ts';
-import {
-  authenticateRetainedSource,
-  readTerminalVerdict,
-} from './legacy-input.ts';
+import { prepareRetainedInput } from './input.ts';
 
 export type GradeHistoryEntry = {
   gradeDir: string;
@@ -62,7 +66,7 @@ function canonical(path: string): string {
 type SourceFact = {
   path: string;
   mode: 'conversation' | 'legacy';
-  evidenceDigest: string | null;
+  evidenceDigest: string;
 };
 
 function requestSourceMode(
@@ -93,30 +97,27 @@ function matchesSourceFact(
   fact: SourceFact,
 ): boolean {
   if (requestSourceMode(request) !== fact.mode) return false;
-  if (fact.evidenceDigest === null) return true;
   return requestEvidenceDigest(request) === fact.evidenceDigest;
 }
 
 function currentSourceFact(runPath: string): SourceFact | null {
+  let scratch: string | null = null;
   try {
-    const source = authenticateRetainedSource(runPath);
-    readTerminalVerdict(source);
-    const evidenceRoot = join(source.sourceRoot, 'evidence');
-    if (directory(evidenceRoot) && regular(join(evidenceRoot, 'index.json'))) {
-      const files = inventoryLogicalEvidence(evidenceRoot);
-      return {
-        path: canonical(source.sourceRoot),
-        mode: 'conversation',
-        evidenceDigest: evidenceDigest(files),
-      };
-    }
+    scratch = mkdtempSync(join(tmpdir(), 'quorum-grade-history-'));
+    const input = prepareRetainedInput(runPath, {
+      gradeId: basename(scratch),
+      gradeDir: scratch,
+      sourcePath: resolve(runPath),
+    });
     return {
-      path: canonical(source.sourceRoot),
-      mode: 'legacy',
-      evidenceDigest: null,
+      path: canonical(input.source.path),
+      mode: input.source.mode,
+      evidenceDigest: input.sha256,
     };
   } catch {
     return null;
+  } finally {
+    if (scratch !== null) rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -128,6 +129,10 @@ function sourceMatches(
   const recordedPath = stringValue(request['source_path']);
   if (recordedPath === null) return false;
   if (canonical(recordedPath) === canonical(runPath)) {
+    // Allocation placeholders and refused requests may carry no admitted
+    // source object. Their exact source path is enough for discovery, while
+    // terminal grades with source facts still require content authentication.
+    if (requestSourceMode(request) === null) return true;
     return fact !== null && matchesSourceFact(request, fact);
   }
   // An initial grade can be moved together with its run after it recorded its
@@ -136,11 +141,7 @@ function sourceMatches(
   // the same basename must never merge by name or by coincidental bytes.
   if (lstatSync(recordedPath, { throwIfNoEntry: false }) !== undefined)
     return false;
-  if (
-    fact === null ||
-    fact.mode !== 'conversation' ||
-    fact.evidenceDigest === null
-  ) {
+  if (fact === null || requestSourceMode(request) === null) {
     return false;
   }
   return matchesSourceFact(request, fact);
@@ -213,9 +214,7 @@ export function listGradeHistory(
       seenDirs.add(key);
       const request = jsonRecord(join(gradeDir, 'request.json'));
       if (request === null) continue;
-      const underInitial = canonical(root) === canonical(initialRoot);
-      if (!underInitial && !sourceMatches(request, selectedPath, fact))
-        continue;
+      if (!sourceMatches(request, selectedPath, fact)) continue;
       const grade = gradeFor(gradeDir, request);
       entries.push({
         gradeDir: resolve(gradeDir),

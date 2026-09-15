@@ -169,7 +169,10 @@ export function renderGrade(gradeDir: string, rawGrade: GradeRecord): string {
   for (const check of grade.checks) {
     const estimate = check.usage.value?.est_cost_usd ?? null;
     if (estimate === null) hasUnknown = true;
-    else knownTotal += estimate;
+    else {
+      knownTotal += estimate;
+      if (!check.usage.complete) hasUnknown = true;
+    }
     lines.push(
       `  ${check.check_id}  ${check.status}  cleanup=${check.cleanup_complete ? 'complete' : 'incomplete'}  cost=${cost(estimate)}`,
     );
@@ -234,7 +237,12 @@ export function renderGradeHistory(
     lines.push(
       `  rubric  ${rubric === null ? 'unavailable' : `${rubric.card_id} · ${rubric.title} (${rubric.sha256})`}`,
     );
-    if (entry.grade === null) continue;
+    if (entry.grade === null) {
+      // A live allocation may have launched work before the controller
+      // stopped. Without a terminal record its unaccounted spend is unknown.
+      hasUnknown = true;
+      continue;
+    }
     lines.push(`  created ${entry.grade.created_at}`);
     lines.push(`  finished ${entry.grade.finished_at}`);
     lines.push(
@@ -244,7 +252,10 @@ export function renderGradeHistory(
     for (const check of entry.grade.checks) {
       const estimate = check.usage.value?.est_cost_usd ?? null;
       if (estimate === null) hasUnknown = true;
-      else if (!countedGradeIds.has(id)) knownTotal += estimate;
+      else {
+        if (!countedGradeIds.has(id)) knownTotal += estimate;
+        if (!check.usage.complete) hasUnknown = true;
+      }
       lines.push(
         `  check ${check.check_id} ${check.status} cleanup=${check.cleanup_complete ? 'complete' : 'incomplete'} cost=${cost(estimate)}`,
       );

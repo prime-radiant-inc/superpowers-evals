@@ -92,6 +92,14 @@ const rubricPath = args[0];
 const runId = basename(out);
 const cardId = readFileSync(rubricPath, 'utf8').match(/^id:\\s*(.+)$/m)?.[1]?.trim() ?? '';
 mkdirSync(out, { recursive: true });
+if (mode === 'provider-auth' || mode === 'provider-billing') {
+  const provider = mode === 'provider-auth'
+    ? { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }
+    : { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } };
+  writeFileSync(join(out, 'run.jsonl'), JSON.stringify({ type: 'run_error', error: { message: '401 ' + JSON.stringify(provider) } }) + '\\n');
+  writeFileSync(join(out, 'assessment-completion.json'), JSON.stringify({ schema_version: 1, run_id: runId, status: 'errored', reason: 'provider rejected assessment', terminal_at: new Date().toISOString(), accepted_report_sha256: null }));
+  process.exit(1);
+}
 writeFileSync(join(out, 'run.jsonl'), JSON.stringify({ type: 'llm_request', turn: 1, assessment_request_id: '001' }) + '\\n' + JSON.stringify({ type: 'llm_response', turn: 1, assessment_request_id: '001' }) + '\\n' + JSON.stringify({ type: 'run_end', usage: { turns: 1 } }) + '\\n');
 writeFileSync(join(out, 'assessment-attempts.jsonl'), JSON.stringify({ schema_version: 1, event: 'admission', assessment_request_id: '001', assessment_attempt_id: '001', timestamp_ms: 100, outcome: 'admitted', provider: 'anthropic', model: 'anthropic.claude-sonnet-5' }) + '\\n' + JSON.stringify({ schema_version: 1, event: 'settlement', assessment_request_id: '001', assessment_attempt_id: '001', timestamp_ms: 110, outcome: 'response', usage: mode === 'incomplete-usage' ? 'not_returned' : 'recorded', ...(mode === 'incomplete-usage' ? { usage_unavailable: 'api_error' } : {}), accounting_failure: false, capture: 'disabled' }) + '\\n');
 if (mode !== 'incomplete-usage') writeFileSync(join(out, 'usage.jsonl'), JSON.stringify({ type: 'obol.usage', v: '2026-06-08', provider: 'anthropic', model: 'anthropic.claude-sonnet-5', assessment_attempt_id: '001', assessment_request_id: '001', usage: { input_tokens: 12, output_tokens: 5 } }) + '\\n');
@@ -323,6 +331,40 @@ test('accepts a structured semantic fail with exit 1 and preserves raw files', a
       .filter((call) => call.command === 'assess-contract')
       .every((call) => call.hasProviderKey === false),
   ).toBe(true);
+});
+
+test('exposes a typed stop cause for settled provider authentication errors', async () => {
+  const f = writeFixture();
+  const execution = await runGauntletCheck({
+    binary: f.binary,
+    rubric: f.rubric,
+    context: {
+      input: f.input('invocation-provider-auth'),
+      checkDir: f.checkDir,
+      env: env('provider-auth'),
+      signal: new AbortController().signal,
+    },
+  });
+  expect(execution.status).toBe('errored');
+  expect(execution.stopCause).toBe('authentication');
+  expect(execution.error).toContain('provider rejected assessment');
+});
+
+test('exposes a typed stop cause for settled provider billing errors', async () => {
+  const f = writeFixture();
+  const execution = await runGauntletCheck({
+    binary: f.binary,
+    rubric: f.rubric,
+    context: {
+      input: f.input('invocation-provider-billing'),
+      checkDir: f.checkDir,
+      env: env('provider-billing'),
+      signal: new AbortController().signal,
+    },
+  });
+  expect(execution.status).toBe('errored');
+  expect(execution.stopCause).toBe('billing');
+  expect(execution.error).toContain('provider rejected assessment');
 });
 
 for (const [label, models] of [

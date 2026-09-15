@@ -21,6 +21,10 @@ import {
 } from 'node:path';
 import { z } from 'zod';
 import {
+  classifyBillingExhaustion,
+  gauntletEventStreamTextsFromText,
+} from '../campaign/sensors.ts';
+import {
   type GauntletRoleRecord,
   GauntletRoleRecordSchema,
 } from '../contracts/conversation.ts';
@@ -56,10 +60,21 @@ import { assertCheckerInput } from './validate.ts';
 
 export type { RoleRecordStore } from '../runner/gauntlet-role.ts';
 
+/** Runtime-only reasons that authorize stopping later grading work. */
+export type GradingStopCause =
+  | 'cancelled'
+  | 'evidence_mutation'
+  | 'cleanup_failed'
+  | 'authentication'
+  | 'billing'
+  | 'ownership';
+
 export type GauntletCheckExecution = CheckerExecution & {
   gauntlet: GauntletLayer | null;
   role: ReturnType<RoleRecordStore['read']>;
   accounting: AssessmentAccountingResult;
+  /** Never persisted in the public checker execution record. */
+  stopCause?: GradingStopCause;
 };
 
 const RUN_ID_RE = /^[A-Za-z0-9-]+_\d{8}T\d{6}Z_[a-z0-9]{4}$/;
@@ -442,6 +457,82 @@ function roleStatus(
   return null;
 }
 
+function providerErrorType(text: string): string | null {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(text.slice(start, end + 1)) as unknown;
+  } catch {
+    return null;
+  }
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    (value as Record<string, unknown>)['type'] !== 'error'
+  ) {
+    return null;
+  }
+  const error = (value as Record<string, unknown>)['error'];
+  if (typeof error !== 'object' || error === null || Array.isArray(error)) {
+    return null;
+  }
+  const type = (error as Record<string, unknown>)['type'];
+  return typeof type === 'string' ? type : null;
+}
+
+function supportedProviderRoute(
+  connection: CheckerInput['connection'],
+): boolean {
+  if (connection === null) return false;
+  if (connection.api === 'anthropic') return true;
+  return (
+    connection.api === 'mantle' &&
+    connection.endpoint !== null &&
+    /^https:\/\/bedrock-mantle\.[A-Za-z0-9-]+\.api\.aws\/anthropic$/.test(
+      connection.endpoint,
+    )
+  );
+}
+
+/** Classify only a settled provider-shaped Gauntlet run_error. Diagnostics
+ * from custom checkers and free-form stderr never enter this function. */
+function providerStopCause(
+  outputDir: string,
+  connection: CheckerInput['connection'],
+):
+  | Exclude<
+      GradingStopCause,
+      'cancelled' | 'evidence_mutation' | 'cleanup_failed'
+    >
+  | undefined {
+  if (!supportedProviderRoute(connection)) return undefined;
+  if (connection === null) return undefined;
+  let raw: string;
+  try {
+    raw = readFileSync(join(outputDir, 'run.jsonl'), 'utf8');
+  } catch {
+    return undefined;
+  }
+  for (const event of gauntletEventStreamTextsFromText(raw)) {
+    const type = providerErrorType(event.text);
+    if (type === 'authentication_error') return 'authentication';
+    if (type === 'ownership_error') return 'ownership';
+    const billing = classifyBillingExhaustion({
+      api: 'anthropic',
+      ...(connection.endpoint === null
+        ? {}
+        : { base_url: connection.endpoint }),
+      source: event.source,
+      text: event.text,
+    });
+    if (billing !== null) return 'billing';
+  }
+  return undefined;
+}
+
 function execution(
   checkId: string,
   role: ReturnType<RoleRecordStore['read']>,
@@ -453,6 +544,7 @@ function execution(
     artifacts?: EvidenceFile[];
     error?: string | null;
     cleanupComplete?: boolean;
+    stopCause?: GradingStopCause;
   } = {},
 ): GauntletCheckExecution {
   return {
@@ -467,6 +559,7 @@ function execution(
     gauntlet: fields.gauntlet ?? null,
     role,
     accounting,
+    ...(fields.stopCause === undefined ? {} : { stopCause: fields.stopCause }),
   };
 }
 
@@ -979,6 +1072,10 @@ export async function runGauntletCheck(args: {
     // basis for accepting producer files as evidence.
     processCleanup = false;
   }
+  const settledProviderCause =
+    invocationError !== null && processCleanup && role.stop_cause === null
+      ? providerStopCause(allocation.outputDir, input.connection)
+      : undefined;
   const accounting = await readAssessmentAccounting(
     allocation.outputDir,
     role.started_at !== null,
@@ -1012,6 +1109,9 @@ export async function runGauntletCheck(args: {
   if (invocationError !== null) {
     return execution(checkId, role, accounting, 'errored', {
       artifacts,
+      ...(settledProviderCause === undefined
+        ? {}
+        : { stopCause: settledProviderCause }),
       error: invocationError,
     });
   }

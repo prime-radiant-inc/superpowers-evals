@@ -30,6 +30,7 @@ import { type CheckContext, runExecutableCheck } from './executable.ts';
 import { assertLogicalEvidence, copyRegularFiles } from './files.ts';
 import {
   type GauntletCheckExecution,
+  type GradingStopCause,
   type RoleRecordStore,
   requireAssessmentContract,
   resolveGauntletLauncher,
@@ -42,7 +43,7 @@ import {
 } from './legacy-input.ts';
 import {
   gradeSummary,
-  loadRecipe,
+  loadRecipeBytes,
   parseRubric,
   validateAssignments,
 } from './recipe.ts';
@@ -68,11 +69,17 @@ export type GradeRuntime = {
     string,
     { error: string; cleanupComplete: boolean }
   >;
+  /** Runtime-only stop propagated from an earlier selected source. */
+  globalStop?: GlobalStop;
+  /** Internal frozen request/probe result shared by the multi-source pass. */
+  admission?: PreparedAdmission;
 };
 
 export type GradingOutcome = {
   grade: GradeRecord;
   gauntlet: GauntletCheckExecution | null;
+  /** Runtime-only stop authority; never serialized into GradeRecord. */
+  stopCause?: GradingStopCause;
 };
 
 type PreparedRuntime = {
@@ -80,6 +87,35 @@ type PreparedRuntime = {
   environments: ReadonlyMap<string, Record<string, string>>;
   connections: ReadonlyMap<string, Connection | null>;
 };
+
+type ContractProbeFailure = { error: string; cleanupComplete: boolean };
+
+type GlobalStop = { cause: GradingStopCause; error: string };
+
+type PreparedAdmission = {
+  prepared: PreparedGrade;
+  requestSha: string;
+  createdAt: string;
+  contractFailures: ReadonlyMap<string, ContractProbeFailure>;
+  globalStop?: GlobalStop;
+};
+
+type PreparationMetadata = {
+  input: GradingInput | null;
+  rubric: Rubric | null;
+  implementations: CheckerImplementation[];
+  connections: Record<string, Connection | null>;
+};
+
+class RuntimePreparationError extends Error {
+  readonly metadata: PreparationMetadata;
+
+  constructor(messageText: string, metadata: PreparationMetadata) {
+    super(messageText);
+    this.name = 'RuntimePreparationError';
+    this.metadata = metadata;
+  }
+}
 
 const SECRET_NAME =
   /(?:API[_-]?KEY|AUTH(?:ORIZATION)?|ACCESS[_-]?TOKEN|SECRET|PASSWORD|CREDENTIAL)/i;
@@ -410,50 +446,63 @@ function prepareRuntime(
   baseEnv: Readonly<Record<string, string>>,
   binary: string,
 ): PreparedRuntime {
-  const input = prepareRetainedInput(runPath, allocation);
-  const rubric =
-    recipe.rubric === 'retained'
-      ? retainedRubric(runPath, input)
-      : explicitRubric;
-  if (rubric === null)
-    throw new Error('grading recipe did not select a rubric');
-  validateAssignments(recipe, rubric);
-
+  let input: GradingInput | null = null;
+  let rubric: Rubric | null = explicitRubric;
   const environments = new Map<string, Record<string, string>>();
   const connections = new Map<string, Connection | null>();
   const implementations: CheckerImplementation[] = [];
-  for (const check of recipe.checks) {
-    const credential =
-      check.credential === undefined
-        ? null
-        : (credentials[check.credential] ?? null);
-    if (check.credential !== undefined && credential === null) {
-      throw new Error(
-        `checker credential '${check.credential}' is not configured`,
-      );
+  try {
+    input = prepareRetainedInput(runPath, allocation);
+    rubric =
+      recipe.rubric === 'retained'
+        ? retainedRubric(runPath, input)
+        : explicitRubric;
+    if (rubric === null)
+      throw new Error('grading recipe did not select a rubric');
+    validateAssignments(recipe, rubric);
+
+    for (const check of recipe.checks) {
+      const credential =
+        check.credential === undefined
+          ? null
+          : (credentials[check.credential] ?? null);
+      if (check.credential !== undefined && credential === null) {
+        throw new Error(
+          `checker credential '${check.credential}' is not configured`,
+        );
+      }
+      const projected = projectCheckerCredential({
+        credential,
+        checker:
+          check.checker === 'gauntlet-assess'
+            ? 'gauntlet-assess'
+            : 'executable',
+        sourceEnv: envSnapshot(),
+      });
+      const environment = { ...baseEnv, ...projected.env };
+      environments.set(check.id, environment);
+      connections.set(check.id, projected.connection);
+      implementations.push(implementationFor(check, binary, environment));
     }
-    const projected = projectCheckerCredential({
-      credential,
-      checker:
-        check.checker === 'gauntlet-assess' ? 'gauntlet-assess' : 'executable',
-      sourceEnv: envSnapshot(),
+    const prepared = PreparedGradeSchema.parse({
+      allocation,
+      input,
+      rubric,
+      recipe,
+      recipePath: resolve(recipePath),
+      recipeBytes,
+      implementations,
+      connections: Object.fromEntries(connections),
     });
-    const environment = { ...baseEnv, ...projected.env };
-    environments.set(check.id, environment);
-    connections.set(check.id, projected.connection);
-    implementations.push(implementationFor(check, binary, environment));
+    return { prepared, environments, connections };
+  } catch (error: unknown) {
+    throw new RuntimePreparationError(message(error), {
+      input,
+      rubric,
+      implementations: [...implementations],
+      connections: Object.fromEntries(connections),
+    });
   }
-  const prepared = PreparedGradeSchema.parse({
-    allocation,
-    input,
-    rubric,
-    recipe,
-    recipePath: resolve(recipePath),
-    recipeBytes,
-    implementations,
-    connections: Object.fromEntries(connections),
-  });
-  return { prepared, environments, connections };
 }
 
 function recipePathValue(path: string): string {
@@ -476,11 +525,18 @@ function stopSignal(signal: AbortSignal): {
 }
 
 function isStopExecution(execution: CheckerExecution): boolean {
-  return (
-    execution.status === 'cancelled' ||
-    execution.status === 'timed_out' ||
-    !execution.cleanup_complete
-  );
+  return execution.status === 'cancelled' || !execution.cleanup_complete;
+}
+
+function stopCauseForExecution(
+  execution: CheckerExecution | GauntletCheckExecution,
+): GradingStopCause | undefined {
+  if ('stopCause' in execution && execution.stopCause !== undefined) {
+    return execution.stopCause;
+  }
+  if (!execution.cleanup_complete) return 'cleanup_failed';
+  if (execution.status === 'cancelled') return 'cancelled';
+  return undefined;
 }
 
 function gradeRequiresStop(grade: GradeRecord): boolean {
@@ -545,8 +601,6 @@ function assertInitialCompatibility(
   }
 }
 
-type ContractProbeFailure = { error: string; cleanupComplete: boolean };
-
 type ContractProbeResult = {
   failures: Map<string, ContractProbeFailure>;
 };
@@ -603,11 +657,10 @@ async function probeAssessmentContracts(
   return { failures };
 }
 
-/** Execute one frozen grade in recipe order and publish one immutable record. */
-export async function runPreparedGrade(
+function freezePreparedGrade(
   prepared: PreparedGrade,
   runtime: GradeRuntime,
-): Promise<GradingOutcome> {
+): Omit<PreparedAdmission, 'contractFailures' | 'globalStop'> {
   const frozen = PreparedGradeSchema.parse(prepared);
   validateAssignments(frozen.recipe, frozen.rubric);
   if (runtime.initialGauntlet !== undefined) {
@@ -618,25 +671,68 @@ export async function runPreparedGrade(
     }
     assertInitialCompatibility(frozen, runtime);
   }
-  const requestSha = freezeRequest(frozen);
-  const createdAt = now();
-  const executions: CheckerExecution[] = [];
-  const rowsById = new Map<string, CriterionResult>();
-  let halt = runtime.signal.aborted;
-  let globalError: string | null = runtime.signal.aborted
-    ? 'grading was cancelled'
-    : null;
-  let compatibilityGauntlet: GauntletCheckExecution | null = null;
+  return {
+    prepared: frozen,
+    requestSha: freezeRequest(frozen),
+    createdAt: now(),
+  };
+}
+
+async function admitPreparedGrade(
+  prepared: PreparedGrade,
+  runtime: GradeRuntime,
+): Promise<PreparedAdmission> {
+  const frozen = freezePreparedGrade(prepared, runtime);
   const contractFailures =
     runtime.assessmentContractProbes === undefined
-      ? (await probeAssessmentContracts(frozen, runtime)).failures
+      ? (await probeAssessmentContracts(frozen.prepared, runtime)).failures
       : new Map(runtime.assessmentContractProbes);
+  const cleanupFailure = [...contractFailures.values()].find(
+    (failure) => !failure.cleanupComplete,
+  );
+  return {
+    ...frozen,
+    contractFailures,
+    ...(cleanupFailure === undefined
+      ? {}
+      : {
+          globalStop: {
+            cause: 'cleanup_failed' as const,
+            error: cleanupFailure.error,
+          },
+        }),
+  };
+}
+
+/** Execute one frozen grade in recipe order and publish one immutable record. */
+export async function runPreparedGrade(
+  prepared: PreparedGrade,
+  runtime: GradeRuntime,
+): Promise<GradingOutcome> {
+  const admission =
+    runtime.admission ?? (await admitPreparedGrade(prepared, runtime));
+  const frozen = admission.prepared;
+  const requestSha = admission.requestSha;
+  const createdAt = admission.createdAt;
+  const executions: CheckerExecution[] = [];
+  const rowsById = new Map<string, CriterionResult>();
+  let compatibilityGauntlet: GauntletCheckExecution | null = null;
+  const contractFailures = new Map(admission.contractFailures);
   const preflightFailure = [...contractFailures.entries()].find(
     ([, failure]) => !failure.cleanupComplete,
   );
   let pendingPreflightFailure = preflightFailure;
+  const globalStop = runtime.globalStop ?? admission.globalStop;
+  let stopCause: GradingStopCause | undefined = globalStop?.cause;
+  let halt =
+    runtime.signal.aborted ||
+    globalStop !== undefined ||
+    preflightFailure !== undefined;
+  let globalError: string | null = runtime.signal.aborted
+    ? 'grading was cancelled'
+    : (globalStop?.error ?? null);
   if (preflightFailure !== undefined) {
-    halt = true;
+    stopCause = stopCause ?? 'cleanup_failed';
     globalError = preflightFailure[1].error;
   }
 
@@ -672,7 +768,7 @@ export async function runPreparedGrade(
       (candidate) => candidate.check_id === check.id,
     );
     const expectedConnection = frozen.connections[check.id];
-    let execution: CheckerExecution;
+    let execution: CheckerExecution | GauntletCheckExecution;
     try {
       if (implementation === undefined) {
         throw new Error(`checker implementation is missing for ${check.id}`);
@@ -736,7 +832,7 @@ export async function runPreparedGrade(
               ? runtime.initialGauntlet.outputDir
               : undefined,
           );
-          execution = checkerExecution(withArtifacts);
+          execution = withArtifacts;
           if (
             runtime.initialGauntlet !== undefined &&
             frozen.recipe.checks.length === 1
@@ -765,18 +861,22 @@ export async function runPreparedGrade(
       };
       halt = true;
       globalError = execution.error;
+      stopCause = stopCause ?? 'evidence_mutation';
     }
 
-    executions.push(execution);
+    executions.push(checkerExecution(execution));
     for (const row of rowsForExecution(assigned, execution))
       rowsById.set(row.criterion_id, row);
-    if (isStopExecution(execution)) {
+    const executionStopCause = stopCauseForExecution(execution);
+    if (isStopExecution(execution) || executionStopCause !== undefined) {
       halt = true;
+      stopCause = stopCause ?? executionStopCause;
       if (execution.error !== null) globalError = execution.error;
     }
     if (runtime.signal.aborted) {
       halt = true;
       globalError = globalError ?? 'grading was cancelled';
+      stopCause = stopCause ?? 'cancelled';
     }
   }
 
@@ -810,7 +910,11 @@ export async function runPreparedGrade(
     grade,
     renderGrade(frozen.allocation.gradeDir, grade),
   );
-  return { grade, gauntlet: compatibilityGauntlet };
+  return {
+    grade,
+    gauntlet: compatibilityGauntlet,
+    ...(stopCause === undefined ? {} : { stopCause }),
+  };
 }
 
 /** Prepare every selected source, then run the valid frozen grades serially. */
@@ -833,8 +937,9 @@ export async function gradeRetainedRuns(args: {
   let explicitRubric: Rubric | null = null;
   let globalPreparationError: string | null = null;
   try {
-    recipeBytes = readFileSync(recipePathValue(args.recipePath), 'utf8');
-    recipe = loadRecipe(args.recipePath);
+    const recipePath = recipePathValue(args.recipePath);
+    recipeBytes = readFileSync(recipePath, 'utf8');
+    recipe = loadRecipeBytes(recipePath, recipeBytes);
     if (recipe.rubric !== 'retained') {
       const rubricBytes = readFileSync(recipe.rubric, 'utf8');
       explicitRubric = parseRubric(rubricBytes);
@@ -858,7 +963,9 @@ export async function gradeRetainedRuns(args: {
   const allocations = selected.map((path) =>
     allocateGrade(args.gradesRoot, path),
   );
-  const prepared: Array<PreparedRuntime | null> = [];
+  const prepared: Array<PreparedRuntime | null> = new Array(
+    allocations.length,
+  ).fill(null);
   const grades: Array<GradeRecord | null> = new Array(allocations.length).fill(
     null,
   );
@@ -868,7 +975,7 @@ export async function gradeRetainedRuns(args: {
     const allocation = allocations[index];
     const runPath = selected[index];
     if (allocation === undefined || runPath === undefined) continue;
-    if (globalPreparationError !== null || recipe === null) {
+    if (recipe === null) {
       const error = globalPreparationError ?? 'grading recipe is invalid';
       grades[index] = refusal(allocation, error, {
         recipe: recipe,
@@ -878,50 +985,136 @@ export async function gradeRetainedRuns(args: {
             : recipePathValue(args.recipePath),
         recipeBytes,
       });
-      prepared.push(null);
       continue;
     }
     try {
-      prepared.push(
-        prepareRuntime(
-          allocation,
-          runPath,
-          recipe,
-          recipePathValue(args.recipePath),
-          recipeBytes,
-          explicitRubric,
-          credentials,
-          baseEnv,
-          args.gauntletBin,
-        ),
+      prepared[index] = prepareRuntime(
+        allocation,
+        runPath,
+        recipe,
+        recipePathValue(args.recipePath),
+        recipeBytes,
+        explicitRubric,
+        credentials,
+        baseEnv,
+        args.gauntletBin,
       );
     } catch (error: unknown) {
-      grades[index] = refusal(allocation, message(error), {
+      const metadata =
+        error instanceof RuntimePreparationError ? error.metadata : undefined;
+      const preparationError = globalPreparationError ?? message(error);
+      const refusalMetadata = {
+        ...(metadata?.input === null || metadata?.input === undefined
+          ? {}
+          : { input: metadata.input }),
+        ...(metadata?.rubric !== null && metadata?.rubric !== undefined
+          ? { rubric: metadata.rubric }
+          : explicitRubric === null
+            ? {}
+            : { rubric: explicitRubric }),
+        ...(metadata?.implementations === undefined
+          ? {}
+          : { implementations: metadata.implementations }),
+        ...(metadata?.connections === undefined
+          ? {}
+          : { connections: metadata.connections }),
         recipe,
         recipePath: recipePathValue(args.recipePath),
         recipeBytes,
-        rubric: explicitRubric,
-      });
-      prepared.push(null);
+      } satisfies Parameters<typeof refusal>[2];
+      grades[index] = refusal(allocation, preparationError, refusalMetadata);
     }
   }
 
-  // A controller-owned stop is shared across source grades, while each check
-  // still retains its own finite process result and not-started rows.
+  // Freeze every admitted source before probing any provider contract. The
+  // subsequent probe pass is provider-free, so no source can launch assessment
+  // work while another selected source still has an unfrozen request.
   const stop = stopSignal(args.signal);
+  const admissions: Array<PreparedAdmission | null> = new Array(
+    allocations.length,
+  ).fill(null);
+  const runtimeFor = (item: PreparedRuntime): GradeRuntime => ({
+    gauntletBin: args.gauntletBin,
+    envForCheck: (check) => item.environments.get(check.id) ?? { ...baseEnv },
+    connectionForCheck: (check) => item.connections.get(check.id) ?? null,
+    signal: stop.controller.signal,
+  });
   try {
     for (const [index, item] of prepared.entries()) {
       if (item === null) continue;
-      const runtime: GradeRuntime = {
-        gauntletBin: args.gauntletBin,
-        envForCheck: (check) =>
-          item.environments.get(check.id) ?? { ...baseEnv },
-        connectionForCheck: (check) => item.connections.get(check.id) ?? null,
-        signal: stop.controller.signal,
+      try {
+        const frozen = freezePreparedGrade(item.prepared, runtimeFor(item));
+        admissions[index] = {
+          ...frozen,
+          contractFailures: new Map(),
+        };
+      } catch (error: unknown) {
+        const allocation = allocations[index];
+        if (allocation === undefined) continue;
+        const preparedGrade = item.prepared;
+        grades[index] = refusal(allocation, message(error), {
+          input: preparedGrade.input,
+          rubric: preparedGrade.rubric,
+          implementations: preparedGrade.implementations,
+          connections: preparedGrade.connections,
+          recipe: preparedGrade.recipe,
+          recipePath: preparedGrade.recipePath,
+          recipeBytes: preparedGrade.recipeBytes,
+        });
+        prepared[index] = null;
+      }
+    }
+
+    let globalPreflightStop: GlobalStop | undefined;
+    for (const [index, item] of prepared.entries()) {
+      const admission = admissions[index];
+      if (item === null || admission === null || admission === undefined)
+        continue;
+      if (globalPreflightStop !== undefined) {
+        admissions[index] = { ...admission, globalStop: globalPreflightStop };
+        continue;
+      }
+      const probe = await probeAssessmentContracts(
+        admission.prepared,
+        runtimeFor(item),
+      );
+      const withProbes: PreparedAdmission = {
+        ...admission,
+        contractFailures: probe.failures,
       };
-      const outcome = await runPreparedGrade(item.prepared, runtime);
+      admissions[index] = withProbes;
+      const cleanupFailure = [...probe.failures.values()].find(
+        (failure) => !failure.cleanupComplete,
+      );
+      if (cleanupFailure !== undefined) {
+        globalPreflightStop = {
+          cause: 'cleanup_failed',
+          error: cleanupFailure.error,
+        };
+        for (let prior = 0; prior <= index; prior += 1) {
+          const priorAdmission = admissions[prior];
+          if (priorAdmission !== null && priorAdmission !== undefined) {
+            admissions[prior] = {
+              ...priorAdmission,
+              globalStop: globalPreflightStop,
+            };
+          }
+        }
+      }
+    }
+
+    // A controller-owned stop is shared across source grades, while each check
+    // still retains its own finite process result and not-started rows.
+    for (const [index, item] of prepared.entries()) {
+      const admission = admissions[index];
+      if (item === null || admission === null || admission === undefined)
+        continue;
+      const outcome = await runPreparedGrade(item.prepared, {
+        ...runtimeFor(item),
+        admission,
+      });
       grades[index] = outcome.grade;
-      if (gradeRequiresStop(outcome.grade)) {
+      if (outcome.stopCause !== undefined || gradeRequiresStop(outcome.grade)) {
         stop.controller.abort();
       }
     }
