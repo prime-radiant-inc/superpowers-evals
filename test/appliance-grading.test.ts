@@ -301,6 +301,76 @@ test('grading cancellation does not settle from a refusal while a valid source i
   expect(cancelled.result.summary).toContain('terminal artifact');
 });
 
+test('pre-first-grade dispatch remains readable and cancellable', async () => {
+  const cfg = loaded();
+  const request = requestFor(cfg);
+  const job = await submitGradingJob({
+    loaded: cfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(cfg),
+  });
+  updateJob(cfg, job.job_id, (current) => ({
+    ...current,
+    status: 'running',
+    process: {
+      host_pid: process.pid,
+      host_pgid: process.pid,
+      container_pid: null,
+      container_pgid: null,
+    },
+    result: { exit_code: null, summary: 'grading is in flight' },
+    artifacts: { ...current.artifacts, grade_dirs: [] },
+    grading_dispatch: {
+      requested_run_paths: [...request.run_paths],
+      container_run_paths: ['/run/quorum/grading-input/source-0/run-a'],
+      refused_run_paths: [],
+      grade_dirs: [],
+    },
+  }));
+
+  const persisted = readJob(cfg, job.job_id);
+  const coverage = inspectGradingCoverage({
+    root: request.grades_root,
+    request,
+    dispatch: persisted.grading_dispatch,
+    gradeDirs: persisted.artifacts.grade_dirs ?? [],
+  });
+  expect(coverage.complete).toBe(false);
+  expect(coverage.pending).toEqual([...request.run_paths]);
+  expect(coverage.error).toBeNull();
+  expect(statusPayload(cfg, job.job_id)).toMatchObject({
+    status: 'running',
+    summary: {
+      pass: 0,
+      fail: 0,
+      indeterminate: 0,
+      refused: 0,
+      cancelled: 0,
+      exit_code: null,
+    },
+  });
+  expect(showPayload(cfg, job.job_id, true)).toMatchObject({
+    status: 'running',
+    grade_dirs: [],
+    grades: [],
+  });
+  expect(costsPayload(cfg, job.job_id, true)).toMatchObject({
+    status: 'running',
+    grade_dirs: [],
+    grades: [],
+  });
+
+  const cancelled = await cancelJob(
+    cfg,
+    job.job_id,
+    { run: () => ({ status: 0, stdout: '', stderr: '' }) },
+    { graceMs: 0, pollIntervalMs: 1, processKill: () => {} },
+  );
+  expect(cancelled.status).toBe('lost');
+  expect(cancelled.result.summary).toContain('terminal artifact');
+});
+
 test('container-side refusal is terminal for state-only readers and cancellation', async () => {
   const cfg = loaded();
   const request = requestFor(cfg);
@@ -876,6 +946,11 @@ test('runGradingJob persists ordinary container grade references for a determini
   };
   await runGradingJob(workerCfg, job.job_id, runner);
   const finished = readJob(workerCfg, job.job_id);
+  const gradingExec = calls.find(
+    ({ command, args }) =>
+      command.endsWith('scripts/evals-container') && args.includes('exec'),
+  );
+  expect(gradingExec?.args.join(' ')).toContain('setsid --wait bash -lc');
   expect(finished.status).toBe('done');
   expect(finished.result.exit_code).toBe(0);
   expect(finished.artifacts.grade_dirs).toHaveLength(1);

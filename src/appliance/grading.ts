@@ -665,7 +665,7 @@ function gradingExecArgs(
   // results root read-only (there is no pid-file mount in grading mode).
   const script = [
     'set -euo pipefail',
-    'setsid bash -lc \'echo "__QUORUM_GRADING_PID=$$"; exec "$@"\' appliance-grading "$@"',
+    'setsid --wait bash -lc \'echo "__QUORUM_GRADING_PID=$$"; exec "$@"\' appliance-grading "$@"',
   ].join('\n');
   return scopedExecContainerArgs(
     loaded,
