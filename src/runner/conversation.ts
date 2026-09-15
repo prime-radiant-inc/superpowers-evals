@@ -41,12 +41,12 @@ import {
   type RunErrorStage,
 } from '../contracts/verdict.ts';
 import { buildRunEconomics } from '../economics.ts';
+import { readAssessmentAccounting } from '../grading/gauntlet-accounting.ts';
 import type { AtifNormalizationContext } from '../normalize/context.ts';
 import { estimateUsageSidecar } from '../obol/index.ts';
 import { projectConversationStory } from './conversation-input.ts';
 import { invokeGauntletRole } from './gauntlet-role.ts';
 import { type RunIdentity, writePhase } from './phase.ts';
-import { reconcileAssessmentAccounting } from './role-usage.ts';
 
 export type PreparedConversation = {
   runDir: string;
@@ -585,28 +585,20 @@ export async function runPreparedConversation(
       JSON.parse(readFileSync(join(a.runDir, 'gauntlet-roles.json'), 'utf8')),
     );
     const out = join(a.runDir, roles.assessment.out_dir);
-    const readSidecar = (name: string) => {
-      try {
-        return readFileSync(join(out, name), 'utf8');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
-        throw error;
-      }
-    };
-    const reconciled =
+    const accounting =
       roles.assessment.started_at === null
         ? null
-        : reconcileAssessmentAccounting({
-            runJsonl: readSidecar('run.jsonl'),
-            usageJsonl: readSidecar('usage.jsonl'),
-            attemptsJsonl: readSidecar('assessment-attempts.jsonl'),
-          });
+        : await (async () => {
+            projectionDir = mkdtempSync(join(a.runDir, '.assessment-pricing-'));
+            return readAssessmentAccounting(out, true, projectionDir);
+          })();
     if (
-      reconciled !== null &&
-      !reconciled.reportEligible &&
+      accounting !== null &&
+      accounting.reconciliation !== null &&
+      !accounting.reconciliation.reportEligible &&
       verdict.error === null
     ) {
-      const message = `Assessment accounting incomplete: ${reconciled.error ?? 'missing completed logical history'}`;
+      const message = `Assessment accounting incomplete: ${accounting.reconciliation.error ?? 'missing completed logical history'}`;
       verdict = {
         ...verdict,
         ...compose({
@@ -621,30 +613,28 @@ export async function runPreparedConversation(
     // A disposable filtered view lets the existing obol estimator price valid
     // known rows even when the raw tail or sibling identities are invalid.
     // Producer artifacts remain untouched; this is not a second usage ledger.
-    let projectedUsage: string | undefined;
-    if (reconciled !== null) {
-      projectionDir = mkdtempSync(join(a.runDir, '.assessment-pricing-'));
-      projectedUsage = join(projectionDir, 'usage.jsonl');
-      writeFileSync(projectedUsage, reconciled.knownUsageJsonl, {
-        mode: 0o600,
-      });
-    }
-    const measured = await buildRunEconomics(a.runDir, (path) =>
-      estimateUsageSidecar(
-        path === join(out, 'usage.jsonl') && projectedUsage !== undefined
-          ? projectedUsage
-          : path,
-      ),
-    );
+    const measured = await buildRunEconomics(a.runDir, async (path) => {
+      if (
+        accounting !== null &&
+        accounting.knownUsagePath !== null &&
+        path === join(out, 'usage.jsonl')
+      )
+        return accounting.usage.value;
+      return estimateUsageSidecar(path);
+    });
     economics =
       measured === null ? null : z.record(z.unknown()).parse(measured);
-    if (economics !== null && reconciled !== null) {
+    if (
+      economics !== null &&
+      accounting !== null &&
+      accounting.reconciliation !== null
+    ) {
       economics['assessment_accounting'] = {
-        ...reconciled.accounting,
-        complete: reconciled.complete,
-        error: reconciled.error,
+        ...accounting.reconciliation.accounting,
+        complete: accounting.reconciliation.complete,
+        error: accounting.reconciliation.error,
       };
-      if (!reconciled.complete) {
+      if (!accounting.reconciliation.complete) {
         economics['partial'] = true;
         economics['total_est_cost_usd'] = null;
       }

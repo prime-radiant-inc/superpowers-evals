@@ -1,0 +1,894 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, join, relative, resolve, sep } from 'node:path';
+import { z } from 'zod';
+import {
+  type CheckerExecution,
+  type CheckerInput,
+  type CheckerResult,
+  type Criterion,
+  type EvidenceFile,
+  RelativePathSchema,
+  type Rubric,
+} from '../contracts/grading.ts';
+import {
+  type GauntletLayer,
+  GauntletLayerSchema,
+} from '../contracts/verdict.ts';
+import { readAssessmentCompletion } from '../runner/assessment-completion.ts';
+import {
+  invokeGauntletRole,
+  type RoleProcessArgs,
+  RoleProcessError,
+  type RoleRecordStore,
+} from '../runner/gauntlet-role.ts';
+import { type CheckContext, validateCheckerResult } from './executable.ts';
+import { inventoryFiles } from './files.ts';
+import {
+  type AssessmentAccountingResult,
+  readAssessmentAccounting,
+} from './gauntlet-accounting.ts';
+import type { OwnedProcessResult } from './process.ts';
+import { parseRubric, splitRubric } from './rubric.ts';
+import { assertCheckerInput } from './validate.ts';
+
+export type { RoleRecordStore } from '../runner/gauntlet-role.ts';
+
+export type GauntletCheckExecution = CheckerExecution & {
+  gauntlet: GauntletLayer | null;
+  role: ReturnType<RoleRecordStore['read']>;
+  accounting: AssessmentAccountingResult;
+};
+
+const RUN_ID_RE = /^[A-Za-z0-9-]+_\d{8}T\d{6}Z_[a-z0-9]{4}$/;
+const CARD_ID_RE = /^[A-Za-z0-9-]+$/;
+const NonBlankStringSchema = z
+  .string()
+  .min(1)
+  .refine((value) => value.trim().length > 0);
+
+const ContractSchema = z
+  .object({
+    schema_version: z.literal(1),
+    structured_criteria: z.literal(true),
+  })
+  .strict();
+
+/** The structured fields retained by the reviewed Gauntlet assessor. */
+export const AssessmentCriterionSchema = z
+  .object({
+    criterion: NonBlankStringSchema,
+    verdict: z.enum(['pass', 'fail', 'unclear']),
+    // Kept for the compatibility GauntletLayer. It is intentionally treated as
+    // opaque text by the retained-grading adapter.
+    evidence: NonBlankStringSchema,
+    observation: NonBlankStringSchema,
+    basis: NonBlankStringSchema,
+    limitations: NonBlankStringSchema,
+    references: z.array(NonBlankStringSchema).min(1),
+  })
+  .strict();
+
+const AssessmentEvidenceSchema = z
+  .object({
+    screenshots: z.array(z.string()),
+    log: z.string(),
+    video: z.string().optional(),
+    artifacts: z.array(z.string()).optional(),
+    captures: z.array(z.string()).optional(),
+  })
+  .strict();
+
+const AssessmentUsageSchema = z
+  .object({
+    inputTokens: z.number().finite().nonnegative(),
+    outputTokens: z.number().finite().nonnegative(),
+    cacheCreationInputTokens: z.number().finite().nonnegative().optional(),
+    cacheReadInputTokens: z.number().finite().nonnegative().optional(),
+    turns: z.number().int().positive(),
+  })
+  .strict();
+
+const AssessmentConfigSchema = z
+  .object({
+    target: z.string(),
+    model: z.string(),
+    adapter: z.enum(['web', 'cli', 'tui']),
+    chrome: z.string().optional(),
+    budgetMs: z.number().finite(),
+    viewport: z
+      .object({ width: z.number().finite(), height: z.number().finite() })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+/**
+ * Strict wire validation for an accepted assessment. Metadata fields mirror
+ * the producer's versioned result shape so additive producer output cannot
+ * silently become part of the retained protocol.
+ */
+export const AssessmentResultSchema = z
+  .object({
+    schemaVersion: z.literal(5),
+    runId: z.string().regex(RUN_ID_RE),
+    scenario: z.string().min(1),
+    status: z.enum(['pass', 'fail', 'investigate']),
+    summary: z.string(),
+    reasoning: z.string(),
+    observations: z.array(z.unknown()).optional(),
+    criteria: z.array(AssessmentCriterionSchema).min(1),
+    evidence: AssessmentEvidenceSchema.optional(),
+    duration_ms: z.number().finite(),
+    usage: AssessmentUsageSchema.optional(),
+    config: AssessmentConfigSchema.optional(),
+    runSet: z.unknown().optional(),
+    repair: z
+      .object({
+        source: z.literal('reasoning-markup'),
+        wrapper: z.union([
+          z.literal('<criteria>'),
+          z.literal('<parameter name="criteria">'),
+        ]),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type AssessmentResult = z.infer<typeof AssessmentResultSchema>;
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function providerFreeEnvironment(
+  env: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const safe: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    // Keep ordinary execution settings such as PATH/HOME while removing both
+    // known provider keys and future credential-shaped names.
+    if (
+      /(?:API[_-]?KEY|AUTH(?:ORIZATION)?|ACCESS[_-]?TOKEN|SECRET|PASSWORD|CREDENTIAL)/i.test(
+        key,
+      )
+    ) {
+      continue;
+    }
+    safe[key] = value;
+  }
+  return safe;
+}
+
+/**
+ * Verify the producer's offline structured-result protocol. This command is
+ * deliberately run before any assess invocation and receives no provider
+ * credentials, even when the caller's projected environment contains them.
+ */
+export async function requireAssessmentContract(
+  binary: string,
+  env: Readonly<Record<string, string>>,
+  cwd = process.cwd(),
+): Promise<void> {
+  const { spawn } = await import('node:child_process');
+  const child = spawn(binary, ['assess-contract'], {
+    cwd,
+    env: providerFreeEnvironment(env),
+    shell: false,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout?.setEncoding('utf8');
+  child.stderr?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr?.on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* The child may have exited at the timeout boundary. */
+      }
+      rejectPromise(new Error('Gauntlet assessment contract probe timed out'));
+    }, 5_000);
+    const reject = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rejectPromise(error instanceof Error ? error : new Error(String(error)));
+    };
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (signal !== null || code !== 0) {
+        rejectPromise(
+          new Error(
+            `Gauntlet assessment contract probe exited with ${signal ?? `code ${code}`}${stderr.trim() ? `: ${stderr.trim()}` : ''}`,
+          ),
+        );
+        return;
+      }
+      let value: unknown;
+      try {
+        value = JSON.parse(stdout.trim());
+      } catch (error: unknown) {
+        rejectPromise(
+          new Error(
+            `Gauntlet assessment contract output is not JSON: ${message(error)}`,
+          ),
+        );
+        return;
+      }
+      try {
+        ContractSchema.parse(value);
+      } catch (error: unknown) {
+        rejectPromise(
+          new Error(
+            `Gauntlet assessment contract is unsupported: ${message(error)}`,
+          ),
+        );
+        return;
+      }
+      resolvePromise();
+    });
+  });
+}
+
+function verifyImplementation(
+  binary: string,
+  expected: CheckContext['expectedImplementation'],
+): void {
+  if (expected === undefined) return;
+  const selected = resolve(binary);
+  const stat = lstatSync(selected, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`Gauntlet executable is not a regular file: ${selected}`);
+  }
+  if ((stat.mode & 0o111) === 0) {
+    throw new Error(`Gauntlet executable is not executable: ${selected}`);
+  }
+  if (resolve(expected.path) !== selected) {
+    throw new Error(
+      'Gauntlet executable does not match frozen implementation path',
+    );
+  }
+  if (!/^[a-f0-9]{64}$/.test(expected.sha256)) {
+    throw new Error('frozen Gauntlet implementation hash is invalid');
+  }
+  const actual = createHash('sha256')
+    .update(readFileSync(selected))
+    .digest('hex');
+  if (actual !== expected.sha256) {
+    throw new Error(
+      'Gauntlet executable does not match frozen implementation digest',
+    );
+  }
+}
+
+function runIdFor(cardId: string): string {
+  if (!CARD_ID_RE.test(cardId)) {
+    throw new Error(
+      'Gauntlet assessment card IDs must contain only letters, numbers, and hyphens',
+    );
+  }
+  const timestamp = new Date()
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}Z$/, 'Z');
+  return `${cardId}_${timestamp}_${randomUUID().replace(/-/g, '').slice(0, 4)}`;
+}
+
+function storedPath(root: string, target: string): string {
+  const path = relative(resolve(root), resolve(target)).split(sep).join('/');
+  RelativePathSchema.parse(path);
+  return path;
+}
+
+function readJson(path: string): unknown {
+  return JSON.parse(readFileSync(path, 'utf8')) as unknown;
+}
+
+function writePrivateJson(path: string, value: unknown): void {
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, {
+    mode: 0o600,
+  });
+}
+
+function ownRoleStore(path: string): RoleRecordStore {
+  return {
+    read: () => {
+      const value = readJson(path);
+      // Importing the schema here would create a second disk-boundary parser;
+      // invokeGauntletRole validates the same record before every write.
+      return value as ReturnType<RoleRecordStore['read']>;
+    },
+    write: (record) => writePrivateJson(path, record),
+  };
+}
+
+function emptyAccounting(): AssessmentAccountingResult {
+  return {
+    usage: { value: null, complete: false },
+    reconciliation: null,
+    knownUsagePath: null,
+    error: null,
+  };
+}
+
+function roleStatus(
+  role: ReturnType<RoleRecordStore['read']>,
+): CheckerExecution['status'] | null {
+  if (role.stop_cause === 'cancelled') return 'cancelled';
+  if (role.stop_cause === 'timed_out') return 'timed_out';
+  return null;
+}
+
+function execution(
+  checkId: string,
+  role: ReturnType<RoleRecordStore['read']>,
+  accounting: AssessmentAccountingResult,
+  status: CheckerExecution['status'],
+  fields: {
+    result?: CheckerResult | null;
+    gauntlet?: GauntletLayer | null;
+    artifacts?: EvidenceFile[];
+    error?: string | null;
+    cleanupComplete?: boolean;
+  } = {},
+): GauntletCheckExecution {
+  return {
+    check_id: checkId,
+    status,
+    result: status === 'completed' ? (fields.result ?? null) : null,
+    usage: accounting.usage,
+    accounting_source: role.started_at === null ? 'none' : 'gauntlet-journal',
+    artifacts: fields.artifacts ?? [],
+    error: fields.error ?? null,
+    cleanup_complete: fields.cleanupComplete ?? true,
+    gauntlet: fields.gauntlet ?? null,
+    role,
+    accounting,
+  };
+}
+
+function assignedCriteria(rubric: Rubric, input: CheckerInput): Criterion[] {
+  if (input.rubric_sha256 !== rubric.sha256) {
+    throw new Error('Gauntlet rubric digest does not match checker input');
+  }
+  const source = parseRubric(rubric.raw);
+  if (source.sha256 !== rubric.sha256) {
+    throw new Error('Gauntlet rubric raw bytes do not match its digest');
+  }
+  const sourceById = new Map(
+    source.criteria.map((criterion) => [criterion.criterion_id, criterion]),
+  );
+  const selected: Criterion[] = [];
+  const seen = new Set<string>();
+  for (const criterion of input.criteria) {
+    if (seen.has(criterion.criterion_id)) {
+      throw new Error(
+        `duplicate Gauntlet criterion assignment: ${criterion.criterion_id}`,
+      );
+    }
+    seen.add(criterion.criterion_id);
+    const original = sourceById.get(criterion.criterion_id);
+    if (original === undefined || original.text !== criterion.text) {
+      throw new Error(
+        `Gauntlet criterion assignment does not match rubric: ${criterion.criterion_id}`,
+      );
+    }
+    selected.push(original);
+  }
+  if (selected.length === 0)
+    throw new Error('Gauntlet assessment requires criteria');
+  const selectedIds = selected.map((criterion) => criterion.criterion_id);
+  const originalOrder = source.criteria
+    .filter((criterion) => seen.has(criterion.criterion_id))
+    .map((criterion) => criterion.criterion_id);
+  if (selectedIds.some((id, index) => id !== originalOrder[index])) {
+    throw new Error(
+      'Gauntlet criterion assignment must preserve original order',
+    );
+  }
+  return selected;
+}
+
+function renderAssignedRubric(
+  rubric: Rubric,
+  assigned: readonly Criterion[],
+): { raw: string; reparsed: Rubric } {
+  const source = parseRubric(rubric.raw);
+  const isFull =
+    assigned.length === source.criteria.length &&
+    assigned.every(
+      (criterion, index) =>
+        criterion.criterion_id === source.criteria[index]?.criterion_id,
+    );
+  const raw = isFull
+    ? source.raw
+    : splitRubric(
+        source,
+        assigned.map((criterion) => criterion.criterion_id),
+      );
+  const reparsed = parseRubric(raw);
+  if (reparsed.card_id !== source.card_id) {
+    throw new Error('Gauntlet rubric card identity changed while rendering');
+  }
+  if (
+    reparsed.criteria.length !== assigned.length ||
+    reparsed.criteria.some(
+      (criterion, index) => criterion.text !== assigned[index]?.text,
+    )
+  ) {
+    throw new Error('Gauntlet rendered rubric changed criterion text or order');
+  }
+  return { raw, reparsed };
+}
+
+function outputAllocation(
+  checkDir: string,
+  cardId: string,
+  requested: string | undefined,
+): { outputDir: string; runId: string; outDir: string } {
+  const requestedPath =
+    requested === undefined ? undefined : resolve(requested);
+  let runId =
+    requestedPath !== undefined && RUN_ID_RE.test(basename(requestedPath))
+      ? basename(requestedPath)
+      : runIdFor(cardId);
+  if (runId.split('_')[0] !== cardId) {
+    throw new Error('Gauntlet output run ID does not match rubric card ID');
+  }
+  const outputDir =
+    requestedPath === undefined
+      ? join(resolve(checkDir), 'gauntlet-agent', 'results', runId)
+      : RUN_ID_RE.test(basename(requestedPath))
+        ? requestedPath
+        : join(requestedPath, runId);
+  const outDir = storedPath(checkDir, outputDir);
+  mkdirSync(outputDir, { recursive: true, mode: 0o700 });
+  if (readdirSync(outputDir).length > 0) {
+    // A supplied run ID is caller-owned and may be retried only with a fresh
+    // directory; never let a regrade overwrite a prior producer transcript.
+    if (requestedPath !== undefined) {
+      throw new Error('Gauntlet assessment output directory is not empty');
+    }
+    runId = runIdFor(cardId);
+    const freshOutputDir = join(
+      resolve(checkDir),
+      'gauntlet-agent',
+      'results',
+      runId,
+    );
+    mkdirSync(freshOutputDir, { recursive: true, mode: 0o700 });
+    return {
+      outputDir: freshOutputDir,
+      runId,
+      outDir: storedPath(checkDir, freshOutputDir),
+    };
+  }
+  return { outputDir, runId, outDir };
+}
+
+function artifactsFor(outputDir: string): EvidenceFile[] {
+  try {
+    return inventoryFiles(outputDir);
+  } catch {
+    return [];
+  }
+}
+
+function expectedAssessmentStatus(
+  criteria: readonly AssessmentResult['criteria'][number][],
+): AssessmentResult['status'] {
+  if (criteria.some((criterion) => criterion.verdict === 'fail')) return 'fail';
+  return criteria.every((criterion) => criterion.verdict === 'pass')
+    ? 'pass'
+    : 'investigate';
+}
+
+function asCompatibilityLayer(
+  raw: AssessmentResult,
+  processExit: GauntletLayer['process_exit'],
+): GauntletLayer {
+  return GauntletLayerSchema.parse({
+    status: raw.status,
+    summary: raw.summary,
+    reasoning: raw.reasoning,
+    run_id: raw.runId,
+    ...(processExit === undefined ? {} : { process_exit: processExit }),
+    criteria: raw.criteria.map((criterion) => ({
+      criterion: criterion.criterion,
+      verdict: criterion.verdict,
+      evidence: criterion.evidence,
+    })),
+  });
+}
+
+function currentRole(
+  store: RoleRecordStore,
+  fallback: ReturnType<RoleRecordStore['read']>,
+): ReturnType<RoleRecordStore['read']> {
+  try {
+    return store.read();
+  } catch {
+    return fallback;
+  }
+}
+
+/** Run one retained Gauntlet assessment as a normal checker invocation. */
+export async function runGauntletCheck(args: {
+  binary: string;
+  rubric: Rubric;
+  context: CheckContext;
+  roleStore?: RoleRecordStore;
+  outputDir?: string;
+}): Promise<GauntletCheckExecution> {
+  const checkId = args.context.input.check_id;
+  let input: CheckerInput;
+  try {
+    input = assertCheckerInput(args.context.input);
+  } catch (error: unknown) {
+    const fallback = {
+      out_dir: 'assessment',
+      model: 'unknown',
+      started_at: null,
+      finished_at: null,
+      process_exit: null,
+      stop_cause: null,
+    } as ReturnType<RoleRecordStore['read']>;
+    return execution(checkId, fallback, emptyAccounting(), 'errored', {
+      error: `Gauntlet checker input is invalid: ${message(error)}`,
+    });
+  }
+
+  let assigned: Criterion[];
+  let rendered: { raw: string; reparsed: Rubric };
+  try {
+    assigned = assignedCriteria(args.rubric, input);
+    rendered = renderAssignedRubric(args.rubric, assigned);
+  } catch (error: unknown) {
+    const fallback = {
+      out_dir: 'assessment',
+      model: input.connection?.model ?? 'unknown',
+      started_at: null,
+      finished_at: null,
+      process_exit: null,
+      stop_cause: null,
+    } as ReturnType<RoleRecordStore['read']>;
+    return execution(checkId, fallback, emptyAccounting(), 'errored', {
+      error: `Gauntlet rubric is invalid: ${message(error)}`,
+    });
+  }
+
+  const checkDir = resolve(args.context.checkDir);
+  let allocation: { outputDir: string; runId: string; outDir: string };
+  try {
+    allocation = outputAllocation(
+      checkDir,
+      rendered.reparsed.card_id,
+      args.outputDir,
+    );
+  } catch (error: unknown) {
+    const fallback = {
+      out_dir: 'assessment',
+      model: input.connection?.model ?? 'unknown',
+      started_at: null,
+      finished_at: null,
+      process_exit: null,
+      stop_cause: null,
+    } as ReturnType<RoleRecordStore['read']>;
+    return execution(checkId, fallback, emptyAccounting(), 'errored', {
+      error: `Gauntlet output allocation failed: ${message(error)}`,
+    });
+  }
+
+  const model = input.connection?.model ?? 'unknown';
+  const initialRole = {
+    out_dir: allocation.outDir,
+    model,
+    started_at: null,
+    finished_at: null,
+    process_exit: null,
+    stop_cause: null,
+  } as ReturnType<RoleRecordStore['read']>;
+  const store =
+    args.roleStore ?? ownRoleStore(join(checkDir, 'gauntlet-role.json'));
+  try {
+    store.write(initialRole);
+  } catch (error: unknown) {
+    return execution(checkId, initialRole, emptyAccounting(), 'errored', {
+      error: `Gauntlet role record could not be initialized: ${message(error)}`,
+    });
+  }
+
+  const rubricPath = join(checkDir, 'rubric.md');
+  const evidenceIndexPath = join(checkDir, 'evidence-index.json');
+  try {
+    writeFileSync(rubricPath, rendered.raw, { mode: 0o600 });
+    writePrivateJson(evidenceIndexPath, {
+      files: input.inventory.map((file) => file.path),
+    });
+    verifyImplementation(args.binary, args.context.expectedImplementation);
+  } catch (error: unknown) {
+    return execution(checkId, initialRole, emptyAccounting(), 'errored', {
+      error: `Gauntlet checker preparation failed: ${message(error)}`,
+    });
+  }
+
+  const notStarted = () =>
+    execution(
+      checkId,
+      currentRole(store, initialRole),
+      emptyAccounting(),
+      'not_started',
+      { error: 'Gauntlet assessment was not started' },
+    );
+  if (args.context.signal.aborted) return notStarted();
+
+  let deadlineMs = input.deadline_at_ms - Date.now();
+  if (!Number.isFinite(deadlineMs) || deadlineMs <= 5_000) {
+    return execution(
+      checkId,
+      currentRole(store, initialRole),
+      emptyAccounting(),
+      'errored',
+      {
+        error:
+          'Gauntlet assessment allowance must be greater than five seconds',
+      },
+    );
+  }
+
+  try {
+    await requireAssessmentContract(args.binary, args.context.env, checkDir);
+  } catch (error: unknown) {
+    return execution(
+      checkId,
+      currentRole(store, initialRole),
+      emptyAccounting(),
+      'errored',
+      { error: message(error) },
+    );
+  }
+
+  // The contract probe is part of this check's finite allowance. Recompute
+  // before launching the provider-backed assessor so a slow probe cannot renew
+  // the check's deadline by handing the same stale duration to the role.
+  deadlineMs = input.deadline_at_ms - Date.now();
+  if (!Number.isFinite(deadlineMs) || deadlineMs <= 5_000) {
+    return execution(
+      checkId,
+      currentRole(store, initialRole),
+      emptyAccounting(),
+      'errored',
+      {
+        error:
+          'Gauntlet assessment allowance was exhausted by the contract probe',
+      },
+    );
+  }
+
+  let invocationError: string | null = null;
+  let processCleanup = true;
+  let cleanupFactSeen = false;
+  let observedProcess: OwnedProcessResult | undefined;
+  try {
+    const roleArgs: RoleProcessArgs = {
+      role: 'assessment',
+      binary: args.binary,
+      argv: [
+        'assess',
+        rubricPath,
+        '--evidence-root',
+        input.evidence_root,
+        '--evidence-index',
+        evidenceIndexPath,
+        '--out',
+        allocation.outputDir,
+        '--model',
+        `agent=${model}`,
+        '--max-time',
+        `${Math.ceil(deadlineMs / 1000)}s`,
+      ],
+      runDir: checkDir,
+      env: args.context.env,
+      deadlineMs,
+      shouldStop: () => args.context.signal.aborted,
+      recordStore: store,
+      outputDir: allocation.outputDir,
+      onProcessResult: (result) => {
+        observedProcess = result;
+      },
+    };
+    if (args.context.onSpawn !== undefined)
+      roleArgs.onSpawn = args.context.onSpawn;
+    await invokeGauntletRole(roleArgs);
+  } catch (error: unknown) {
+    invocationError = message(error);
+    if (
+      error instanceof RoleProcessError ||
+      (typeof error === 'object' &&
+        error !== null &&
+        'cleanup_complete' in error &&
+        typeof error.cleanup_complete === 'boolean')
+    ) {
+      cleanupFactSeen = true;
+      processCleanup = Boolean(
+        (error as { cleanup_complete: boolean }).cleanup_complete,
+      );
+    }
+    if (observedProcess !== undefined) {
+      processCleanup = observedProcess.cleanup_complete;
+    }
+  }
+
+  const role = currentRole(store, initialRole);
+  if (observedProcess !== undefined) {
+    cleanupFactSeen = true;
+    processCleanup = observedProcess.cleanup_complete;
+  }
+  if (
+    invocationError !== null &&
+    observedProcess === undefined &&
+    role.started_at !== null &&
+    !cleanupFactSeen
+  ) {
+    // A started role that rejected without a typed owned-process result has no
+    // basis for accepting producer files as evidence.
+    processCleanup = false;
+  }
+  const accounting = await readAssessmentAccounting(
+    allocation.outputDir,
+    role.started_at !== null,
+    join(checkDir, 'assessment-accounting'),
+  );
+  const artifacts = processCleanup ? artifactsFor(allocation.outputDir) : [];
+
+  const stopped = roleStatus(role);
+  if (stopped !== null) {
+    return execution(checkId, role, accounting, stopped, {
+      artifacts,
+      cleanupComplete: processCleanup,
+      error: invocationError,
+    });
+  }
+  if (args.context.signal.aborted) {
+    return execution(checkId, role, accounting, 'cancelled', {
+      artifacts,
+      cleanupComplete: processCleanup,
+      error: invocationError ?? 'Gauntlet assessment was cancelled',
+    });
+  }
+  if (!processCleanup) {
+    return execution(checkId, role, accounting, 'errored', {
+      cleanupComplete: false,
+      error:
+        invocationError ??
+        'Gauntlet assessment process cleanup did not complete',
+    });
+  }
+  if (invocationError !== null) {
+    return execution(checkId, role, accounting, 'errored', {
+      artifacts,
+      error: invocationError,
+    });
+  }
+
+  try {
+    const completion = readAssessmentCompletion({
+      outDir: allocation.outputDir,
+      runId: allocation.runId,
+    });
+    if (completion.status !== 'completed') {
+      const status: CheckerExecution['status'] =
+        completion.status === 'cancelled'
+          ? 'cancelled'
+          : completion.status === 'timed_out'
+            ? 'timed_out'
+            : 'errored';
+      return execution(checkId, role, accounting, status, {
+        artifacts,
+        error: completion.reason,
+      });
+    }
+    const raw = AssessmentResultSchema.parse(
+      readJson(join(allocation.outputDir, 'result.json')),
+    );
+    if (
+      raw.runId !== allocation.runId ||
+      raw.scenario !== rendered.reparsed.card_id
+    ) {
+      throw new Error(
+        'Gauntlet assessment result identity does not match its allocation',
+      );
+    }
+    if (raw.criteria.length !== assigned.length) {
+      throw new Error(
+        'Gauntlet assessment criteria row count does not match its assignment',
+      );
+    }
+    raw.criteria.forEach((row, index) => {
+      if (row.criterion !== assigned[index]?.text) {
+        throw new Error(
+          'Gauntlet assessment criterion text or order does not match its assignment',
+        );
+      }
+    });
+    if (raw.status !== expectedAssessmentStatus(raw.criteria)) {
+      throw new Error(
+        'Gauntlet assessment status contradicts its structured criteria',
+      );
+    }
+    const processExit = role.process_exit ?? undefined;
+    const expectedExit = raw.status === 'pass' ? 0 : 1;
+    if (
+      processExit === undefined ||
+      processExit.signal !== null ||
+      processExit.code !== expectedExit
+    ) {
+      throw new Error(
+        'Gauntlet assessment process outcome contradicts its completion',
+      );
+    }
+    const mappedCriteria = raw.criteria.map((row, index) => {
+      const criterion = assigned[index];
+      if (criterion === undefined) {
+        throw new Error(
+          'Gauntlet assessment criterion assignment is incomplete',
+        );
+      }
+      return {
+        criterion_id: criterion.criterion_id,
+        verdict: row.verdict,
+        observation: row.observation,
+        basis: row.basis,
+        limitations: row.limitations,
+        evidence: row.references.map((path) => ({
+          kind: 'input' as const,
+          path,
+        })),
+      };
+    });
+    const result = validateCheckerResult({
+      value: {
+        schema_version: 1,
+        invocation_id: input.invocation_id,
+        check_id: input.check_id,
+        criteria: mappedCriteria,
+      },
+      input,
+      artifactRoot: allocation.outputDir,
+      artifacts,
+    });
+    const gauntlet = asCompatibilityLayer(raw, processExit);
+    return execution(checkId, role, accounting, 'completed', {
+      result,
+      gauntlet,
+      artifacts,
+      error: null,
+    });
+  } catch (error: unknown) {
+    return execution(checkId, role, accounting, 'errored', {
+      artifacts,
+      error: `Gauntlet assessment result is invalid: ${message(error)}`,
+    });
+  }
+}
