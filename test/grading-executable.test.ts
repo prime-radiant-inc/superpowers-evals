@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
+import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
@@ -12,6 +14,7 @@ import {
   runExecutableCheck,
 } from '../src/grading/executable.ts';
 import { prepareRetainedInput } from '../src/grading/input.ts';
+import { runOwnedProcessWithTestRuntime } from '../src/grading/process.ts';
 import { parseRubric } from '../src/grading/recipe.ts';
 import { allocateGrade } from '../src/grading/store.ts';
 import { createGradingFixture } from './grading-fixture.ts';
@@ -105,6 +108,18 @@ function pidIsAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+function termResistantLauncher(): string {
+  return `import { spawn } from 'node:child_process';
+const input = JSON.parse(await Bun.file(process.env.QUORUM_CHECK_INPUT).text());
+const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); await Bun.write('child.ready', 'ready'); setInterval(() => {}, 1000)"], { stdio: ['ignore', 'ignore', 'ignore'] });
+while (!(await Bun.file('child.ready').exists())) await Bun.sleep(5);
+await Bun.write('child.pid', String(child.pid));
+await Bun.sleep(250);
+const criteria = input.criteria.map((criterion) => ({ criterion_id: criterion.criterion_id, verdict: 'pass', observation: 'Observed retained output', basis: 'Compared against the retained delivery', limitations: '', evidence: [{ kind: 'input', path: 'output/review.txt' }] }));
+process.stdout.write(JSON.stringify({ schema_version: 1, invocation_id: input.invocation_id, check_id: input.check_id, criteria }));
+process.exit(0);`;
 }
 
 test('accepts a real executable pass and a semantic failure with exit zero', async () => {
@@ -302,6 +317,24 @@ test('times out and cancels real processes with settled process groups', async (
   });
 });
 
+test('gives a short positive deadline a real execution window', async () => {
+  await fixtureRun(async (fixture, input, checkDir) => {
+    const checker = writeChecker(
+      fixture.root,
+      'short-deadline.mjs',
+      `await Bun.sleep(30);
+${validResult(input)}`,
+    );
+    const shortInput = { ...input, deadline_at_ms: Date.now() + 450 };
+    const result = await runExecutableCheck(
+      checker,
+      contextFor(shortInput, join(checkDir, 'short-deadline')),
+    );
+    expect(result.status).toBe('completed');
+    expect(result.result).not.toBeNull();
+  });
+});
+
 test('cleans a surviving descendant after the leader exits', async () => {
   await fixtureRun(async (fixture, input, checkDir) => {
     const launcher = writeChecker(
@@ -393,5 +426,116 @@ test('runOwnedProcess never starts on an already cancelled signal', async () => 
     );
     expect(result.status).toBe('cancelled');
     expect(result.cleanup_complete).toBe(true);
+  });
+});
+
+test('returns a bounded failure when cleanup fails before leader observation', async () => {
+  await fixtureRun(async (_fixture, _input, checkDir) => {
+    const controller = new AbortController();
+    let fakeChild: ChildProcess | undefined;
+    const runtime = {
+      platform: 'linux' as const,
+      spawn: () => {
+        const child = new EventEmitter() as ChildProcess;
+        Object.defineProperty(child, 'pid', { value: 91_337 });
+        fakeChild = child;
+        return child;
+      },
+      kill: (_pid: number, signal: NodeJS.Signals | number) => {
+        if (signal === 0) return true;
+        const error = new Error('signal denied') as NodeJS.ErrnoException;
+        error.code = 'EPERM';
+        throw error;
+      },
+    };
+    const resultPromise = runOwnedProcessWithTestRuntime(
+      {
+        executable: '/fixture/checker',
+        argv: [],
+        cwd: checkDir,
+        env: {},
+        stdoutPath: join(checkDir, 'stdout.log'),
+        stderrPath: join(checkDir, 'stderr.log'),
+        deadlineAtMs: Date.now() + 5_000,
+        signal: controller.signal,
+      },
+      runtime,
+    );
+    setTimeout(() => controller.abort(), 10);
+    const timeoutMarker = Symbol('test-timeout');
+    const outcome = await Promise.race([
+      resultPromise,
+      new Promise<typeof timeoutMarker>((resolvePromise) =>
+        setTimeout(() => resolvePromise(timeoutMarker), 1_200),
+      ),
+    ]);
+    if (outcome === timeoutMarker) fakeChild?.emit('exit', null, null);
+    const result = outcome === timeoutMarker ? await resultPromise : outcome;
+    expect(outcome).not.toBe(timeoutMarker);
+    expect(result.stop).toBe('cancelled');
+    expect(result.cleanup_complete).toBe(false);
+    expect(result.code).toBeNull();
+    expect(result.signal).toBeNull();
+  });
+});
+
+test('keeps deadline ownership through resistant descendant cleanup', async () => {
+  await fixtureRun(async (fixture, input, checkDir) => {
+    const launcher = writeChecker(
+      fixture.root,
+      'deadline-during-cleanup.mjs',
+      termResistantLauncher(),
+    );
+    const timedInput = { ...input, deadline_at_ms: Date.now() + 1_000 };
+    const result = await runExecutableCheck(
+      launcher,
+      contextFor(timedInput, join(checkDir, 'deadline-during-cleanup')),
+    );
+    expect(result.status).toBe('timed_out');
+    expect(result.result).toBeNull();
+    expect(result.cleanup_complete).toBe(true);
+    const pid = Number(
+      readFileSync(
+        join(checkDir, 'deadline-during-cleanup', 'artifacts', 'child.pid'),
+        'utf8',
+      ),
+    );
+    expect(pidIsAlive(pid)).toBe(false);
+  });
+});
+
+test('keeps cancellation ownership through resistant descendant cleanup', async () => {
+  await fixtureRun(async (fixture, input, checkDir) => {
+    const launcher = writeChecker(
+      fixture.root,
+      'cancel-during-cleanup.mjs',
+      termResistantLauncher(),
+    );
+    const controller = new AbortController();
+    const result = await runExecutableCheck(
+      launcher,
+      contextFor(
+        input,
+        join(checkDir, 'cancel-during-cleanup'),
+        controller.signal,
+        {
+          onSpawn: (child) => {
+            child.once('exit', () => {
+              setTimeout(() => controller.abort(), 15);
+            });
+          },
+        },
+      ),
+    );
+    expect(result.status).toBe('cancelled');
+    expect(result.result).toBeNull();
+    expect(result.cleanup_complete).toBe(true);
+    const pid = Number(
+      readFileSync(
+        join(checkDir, 'cancel-during-cleanup', 'artifacts', 'child.pid'),
+        'utf8',
+      ),
+    );
+    expect(pidIsAlive(pid)).toBe(false);
   });
 });
