@@ -101,3 +101,86 @@ conversation source predates `availability.json`, it returns an in-memory
 availability view while preserving that source; `prepareRetainedInput` is the
 regrade boundary and writes the derived availability/index into the new
 snapshot. Downstream callers should use the latter for terminal regrades.
+
+## Fix round 1 (review base `a085b6b1d034c942ea3966c22a0fab63ac154f48`)
+
+The independent review identified five important gaps. This round addressed
+all five with focused regression tests:
+
+- Conversation imports now authenticate the retained source before adapter
+  dispatch. Attempt and export identities and file coverage are retained in
+  conversation provenance; malformed manifests and changed indexed bytes are
+  hard refusals.
+- `prepareRetainedInput` validates a terminal verdict with a valid
+  `finished_at` before reading either adapter. Active indexed conversations
+  are refused without writing availability or replacing their source index.
+  `prepareConversationInput` remains the initial private-run path and may add
+  availability/update its derived index before terminal publication.
+- Legacy selected trees are traversed from source-root-relative paths with
+  no-follow directory validation, so `home` and intermediate agent-home
+  symlinks cannot redirect raw-session imports. Subsequent reads retain the
+  source root and validate every path component.
+- Authenticated source identities are carried through every selected copy and
+  parsed metadata read. `copyRegularFiles` compares copied size/hash metadata
+  with the admitted inventory before writing, and both adapters use the same
+  authenticated read helper.
+- `allocateGrade` rejects canonical source/storage overlap before any
+  mkdir/chmod/write, while `assertGradeAllocationDisjoint` rejects fabricated
+  overlapping allocations at the retained-input boundary. The explicit
+  `allocateInitialGrade(runDir)` shares the durable allocation internals and
+  is the only private `<runDir>/grading/<UUID>` path permitted before a
+  terminal verdict/attempt manifest.
+
+### Fix-round TDD evidence
+
+RED (new regression tests before the fix):
+
+`bun run test test/grading-input.test.ts test/grading-store.test.ts`
+
+Exited 1 with 8 existing tests passing, 7 new tests failing, 1 module-load
+error for the missing `allocateInitialGrade` export, and 44 assertions. The
+failures were the expected conversation authentication bypass, active
+conversation mutation, ancestor-symlink import, unbound copy, and overlap
+allocation behaviors.
+
+GREEN:
+
+`bun run test test/grading-input.test.ts test/grading-store.test.ts`
+
+Passed 22 tests, 0 failed, and 80 assertions.
+
+Named Task 3 suite:
+
+`bun run test test/grading-input.test.ts test/grading-store.test.ts test/export-runs.test.ts test/runner-manifest.test.ts`
+
+Passed 47 tests, 0 failed, and 189 assertions.
+
+`bun run typecheck`
+
+Exited 0 (`tsc --noEmit`).
+
+`bunx biome check src/grading/files.ts src/grading/store.ts src/grading/input.ts src/grading/legacy-input.ts test/grading-input.test.ts test/grading-store.test.ts`
+
+Exited 0 with all six files clean.
+
+`git diff --check`
+
+Exited 0 with no whitespace errors.
+
+### Fix-round self-review
+
+- `assertLogicalEvidence` remains the exported Task 4 validator: generic
+  `inventoryFiles`/`assertInventory` stay exhaustive and include
+  `index.json`; only the dedicated logical validator excludes the derived
+  index. Snapshot preparation calls it after writing the derived index.
+- Terminal regrades never call the initial mutation path. Task 7 must use
+  `allocateInitialGrade` and `prepareConversationInput` before terminal
+  publication, then retain the existing terminal verdict/economics behavior;
+  `prepareRetainedInput` is reserved for validated terminal sources and
+  writes only to the disjoint snapshot allocation.
+- Missing or invalid source paths remain allocatable when the grading root is
+  separate, allowing refusal records to be published. The overlap check is
+  path-only and does not turn allocation into source eligibility validation.
+- No unresolved issues were found in the focused diff. The original source
+  trees, source indexes, verdicts, prior grades, and historical check scripts
+  remain read-only during retained preparation.

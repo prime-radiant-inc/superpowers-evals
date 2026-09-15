@@ -3,10 +3,11 @@ import {
   chmodSync,
   lstatSync,
   mkdirSync,
+  realpathSync,
   renameSync,
   unlinkSync,
 } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { createDurableMarker } from '../campaign/journal.ts';
 import { sha256Hex } from '../contracts/campaign/digest.ts';
@@ -66,6 +67,39 @@ function assertRealDirectory(path: string, label: string): void {
   }
 }
 
+function canonicalPath(path: string): string {
+  let current = resolve(path);
+  const suffix: string[] = [];
+  while (true) {
+    const existing = lstatSync(current, { throwIfNoEntry: false });
+    if (existing !== undefined) {
+      try {
+        return join(realpathSync(current), ...suffix);
+      } catch {
+        return join(current, ...suffix);
+      }
+    }
+    const parent = dirname(current);
+    if (parent === current) return join(current, ...suffix);
+    suffix.unshift(basename(current));
+    current = parent;
+  }
+}
+
+function pathContains(parent: string, child: string): boolean {
+  return child === parent || child.startsWith(`${parent}${sep}`);
+}
+
+function assertDisjointPaths(sourcePath: string, outputPath: string): void {
+  const source = canonicalPath(sourcePath);
+  const output = canonicalPath(outputPath);
+  if (pathContains(source, output) || pathContains(output, source)) {
+    throw new Error(
+      `grade storage overlaps retained source: ${sourcePath} and ${outputPath}`,
+    );
+  }
+}
+
 function assertContainedDirectory(
   root: string,
   parts: readonly string[],
@@ -98,11 +132,12 @@ function allocationFromValue(allocation: GradeAllocation): GradeAllocation {
   if (basename(resolve(parsed.gradeDir)) !== parsed.gradeId) {
     throw new Error('grade allocation directory must be named by its grade ID');
   }
-  return {
+  const normalized = {
     ...parsed,
     gradeDir: resolve(parsed.gradeDir),
     sourcePath: resolve(parsed.sourcePath),
   };
+  return normalized;
 }
 
 function readStorageFile(path: string): string {
@@ -134,15 +169,15 @@ function placeholderBody(allocation: GradeAllocation): string {
   )}\n`;
 }
 
-/** Allocate an append-only UUID directory and leave a durable placeholder so
- * a crash before preparation remains discoverable and cannot be reused. */
-export function allocateGrade(
+function allocateGradeDirectory(
   gradesRoot: string,
   sourcePath: string,
+  allowSourceOverlap: boolean,
 ): GradeAllocation {
   const root = resolve(gradesRoot);
-  ensureDirectory(root, 'grades root');
   const source = resolve(sourcePath);
+  if (!allowSourceOverlap) assertDisjointPaths(source, root);
+  ensureDirectory(root, 'grades root');
 
   for (let attempt = 0; attempt < 16; attempt += 1) {
     const gradeId = randomUUID();
@@ -161,6 +196,44 @@ export function allocateGrade(
     }
   }
   throw new Error('cannot allocate a unique grade directory after retries');
+}
+
+/** Allocate an append-only UUID directory and leave a durable placeholder so
+ * a crash before preparation remains discoverable and cannot be reused. */
+export function allocateGrade(
+  gradesRoot: string,
+  sourcePath: string,
+): GradeAllocation {
+  return allocateGradeDirectory(gradesRoot, sourcePath, false);
+}
+
+/** Allocate the private initial-run grading directory before the run publishes
+ * its terminal verdict or attempt manifest. This is the only path allowed to
+ * place grading storage below a retained run. */
+export function allocateInitialGrade(runDir: string): GradeAllocation {
+  const root = resolve(runDir);
+  assertRealDirectory(root, 'initial run');
+  for (const terminal of ['verdict.json', 'manifest.json']) {
+    if (
+      lstatSync(join(root, terminal), { throwIfNoEntry: false }) !== undefined
+    ) {
+      throw new Error(
+        `cannot allocate initial grade after terminal ${terminal}`,
+      );
+    }
+  }
+  return allocateGradeDirectory(join(root, 'grading'), root, true);
+}
+
+/** Revalidate an externally supplied allocation before any retained adapter
+ * reads or creates a snapshot. */
+export function assertGradeAllocationDisjoint(
+  sourcePath: string,
+  rawAllocation: GradeAllocation,
+): GradeAllocation {
+  const allocation = allocationFromValue(rawAllocation);
+  assertDisjointPaths(resolve(sourcePath), allocation.gradeDir);
+  return allocation;
 }
 
 function frozenRequest(prepared: PreparedGrade): FrozenRequest {

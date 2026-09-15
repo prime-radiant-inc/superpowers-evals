@@ -8,7 +8,7 @@ import {
   type Stats,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { jcsCanonicalize } from '../contracts/campaign/digest.ts';
 import type { GradeAllocation } from '../contracts/grading.ts';
 import {
@@ -29,6 +29,7 @@ import {
 import {
   type Availability,
   type AvailabilityEntry,
+  assertContainedDirectoryPath,
   assertLogicalEvidence,
   evidenceDigest,
   inventoryFiles,
@@ -36,6 +37,7 @@ import {
   writeAvailability,
   writeDerivedIndex,
 } from './files.ts';
+import { assertGradeAllocationDisjoint } from './store.ts';
 
 const DEPENDENCY_NAMES = new Set([
   'node_modules',
@@ -62,7 +64,13 @@ const DIRECT_SESSION_ROOTS: readonly [string, string][] = [
   ['home/.serf/exports', 'serf'],
 ];
 
-type SourceAuthentication =
+export type SourceFileIdentity = {
+  path: string;
+  size: number;
+  sha256: string;
+};
+
+export type SourceAuthentication =
   | { kind: 'attempt'; manifest: AttemptManifest }
   | {
       kind: 'export';
@@ -71,9 +79,10 @@ type SourceAuthentication =
     }
   | null;
 
-type SourceInfo = {
+export type SourceInfo = {
   sourceRoot: string;
   authentication: SourceAuthentication;
+  authenticatedFiles: ReadonlyMap<string, SourceFileIdentity> | null;
 };
 
 type SelectedFile = { sourcePath: string; destinationPath: string };
@@ -113,23 +122,6 @@ function requireRegularFile(path: string, label: string): void {
   }
 }
 
-function parseJsonFile<T>(
-  path: string,
-  parser: (value: unknown) => T,
-  label: string,
-): T {
-  requireRegularFile(path, label);
-  try {
-    return parser(
-      JSON.parse(
-        readRegularFile(dirname(path), basename(path)).toString('utf8'),
-      ) as unknown,
-    );
-  } catch (error: unknown) {
-    throw new Error(`${label} is invalid: ${message(error)}`);
-  }
-}
-
 function parseManifest(
   path: string,
 ):
@@ -164,7 +156,7 @@ function findExportEntry(
   return entry;
 }
 
-function sourceAuthentication(runPath: string): SourceInfo {
+export function authenticateRetainedSource(runPath: string): SourceInfo {
   const sourceRoot = resolve(runPath);
   requireRealDirectory(sourceRoot, 'retained run');
 
@@ -177,8 +169,11 @@ function sourceAuthentication(runPath: string): SourceInfo {
           `attempt manifest run ID ${parsed.manifest.run_id} does not match ${basename(sourceRoot)}`,
         );
       }
-      verifyAttemptManifest(sourceRoot, parsed.manifest);
-      return { sourceRoot, authentication: parsed };
+      const authenticatedFiles = verifyAttemptManifest(
+        sourceRoot,
+        parsed.manifest,
+      );
+      return { sourceRoot, authentication: parsed, authenticatedFiles };
     }
     const entry =
       parsed.manifest.entries.length === 1 &&
@@ -190,10 +185,11 @@ function sourceAuthentication(runPath: string): SourceInfo {
     // keeps the adapter useful to callers that select an exported bundle.
     const payload = join(sourceRoot, 'runs', entry.run_id);
     requireRealDirectory(payload, 'exported run payload');
-    verifyExportManifest(payload, entry);
+    const authenticatedFiles = verifyExportManifest(payload, entry);
     return {
       sourceRoot: payload,
       authentication: { kind: 'export', manifest: parsed.manifest, entry },
+      authenticatedFiles,
     };
   }
 
@@ -220,27 +216,27 @@ function sourceAuthentication(runPath: string): SourceInfo {
       }
       const entry = findExportEntry(manifest, basename(sourceRoot));
       assertRunIdComponent(entry.run_id);
-      verifyExportManifest(sourceRoot, entry);
+      const authenticatedFiles = verifyExportManifest(sourceRoot, entry);
       return {
         sourceRoot,
         authentication: { kind: 'export', manifest, entry },
+        authenticatedFiles,
       };
     }
     const parent = dirname(current);
     if (parent === current) break;
     current = parent;
   }
-  return { sourceRoot, authentication: null };
+  return { sourceRoot, authentication: null, authenticatedFiles: null };
 }
 
 function verifyHash(
+  root: string,
   path: string,
   expectedSize: number,
   expectedHash: string,
 ): void {
-  const root = dirname(path);
-  const rel = basename(path);
-  const bytes = readRegularFile(root, rel);
+  const bytes = readRegularFile(root, path);
   if (bytes.length !== expectedSize) {
     throw new Error(`authenticated manifest size mismatch for ${path}`);
   }
@@ -250,7 +246,10 @@ function verifyHash(
   }
 }
 
-function verifyAttemptManifest(root: string, manifest: AttemptManifest): void {
+function verifyAttemptManifest(
+  root: string,
+  manifest: AttemptManifest,
+): Map<string, SourceFileIdentity> {
   const files = new Map(manifest.files.map((file) => [file.path, file]));
   const links = new Map(
     (manifest.symlinks ?? []).map((link) => [link.path, link.target]),
@@ -310,7 +309,7 @@ function verifyAttemptManifest(root: string, manifest: AttemptManifest): void {
           `authenticated manifest contains unlisted file: ${path}`,
         );
       }
-      verifyHash(full, expected.size, expected.sha256);
+      verifyHash(root, path, expected.size, expected.sha256);
       seenFiles.add(path);
     }
   };
@@ -327,14 +326,16 @@ function verifyAttemptManifest(root: string, manifest: AttemptManifest): void {
   ) {
     throw new Error('authenticated manifest is missing a listed symlink');
   }
+  return new Map(manifest.files.map((file) => [file.path, { ...file }]));
 }
 
 function verifyExportManifest(
   root: string,
   entry: BundleManifest['entries'][number],
-): void {
+): Map<string, SourceFileIdentity> {
   const expected = new Map(Object.entries(entry.files));
   const seen = new Set<string>();
+  const authenticated = new Map<string, SourceFileIdentity>();
   const walk = (directory: string, displayDirectory: string): void => {
     let entries: Dirent[];
     try {
@@ -371,6 +372,11 @@ function verifyExportManifest(
       if (actual !== expectedHash) {
         throw new Error(`authenticated export checksum mismatch for ${path}`);
       }
+      authenticated.set(path, {
+        path,
+        size: bytes.length,
+        sha256: actual,
+      });
       seen.add(path);
     }
   };
@@ -381,12 +387,57 @@ function verifyExportManifest(
   ) {
     throw new Error('authenticated export manifest is missing a listed file');
   }
+  return authenticated;
 }
 
-function readLegacyVerdict(root: string): FinalVerdict {
-  const path = join(root, 'verdict.json');
-  const verdict = parseJsonFile(
-    path,
+function assertAuthenticatedFile(
+  info: SourceInfo,
+  path: string,
+  bytes: Buffer,
+): void {
+  const expected = info.authenticatedFiles?.get(path);
+  if (info.authenticatedFiles !== null && expected === undefined) {
+    throw new Error(`authenticated source inventory omits ${path}`);
+  }
+  if (
+    expected !== undefined &&
+    (bytes.length !== expected.size ||
+      createHash('sha256').update(bytes).digest('hex') !== expected.sha256)
+  ) {
+    throw new Error(`authenticated source checksum mismatch for ${path}`);
+  }
+}
+
+export function readAuthenticatedSourceFile(
+  info: SourceInfo,
+  path: string,
+): Buffer {
+  const bytes = readRegularFile(info.sourceRoot, path);
+  assertAuthenticatedFile(info, path, bytes);
+  return bytes;
+}
+
+function parseAuthenticatedJsonFile<T>(
+  info: SourceInfo,
+  path: string,
+  parser: (value: unknown) => T,
+  label: string,
+): T {
+  try {
+    return parser(
+      JSON.parse(
+        readAuthenticatedSourceFile(info, path).toString('utf8'),
+      ) as unknown,
+    );
+  } catch (error: unknown) {
+    throw new Error(`${label} is invalid: ${message(error)}`);
+  }
+}
+
+export function readTerminalVerdict(info: SourceInfo): FinalVerdict {
+  const verdict = parseAuthenticatedJsonFile(
+    info,
+    'verdict.json',
     (value) => FinalVerdictSchema.parse(value),
     'verdict.json',
   );
@@ -401,13 +452,17 @@ function readLegacyVerdict(root: string): FinalVerdict {
 }
 
 function walkSelectedFiles(
-  root: string,
+  sourceRoot: string,
+  rootPath: string,
   onFile: (sourcePath: string, displayPath: string) => void,
   skipDependencies: boolean,
   onOmittedCredential?: (displayPath: string) => void,
 ): number {
+  assertContainedDirectoryPath(sourceRoot, rootPath);
   let count = 0;
-  const walk = (directory: string, displayDirectory: string): void => {
+  const walk = (relativeDirectory: string, displayDirectory: string): void => {
+    assertContainedDirectoryPath(sourceRoot, relativeDirectory);
+    const directory = join(sourceRoot, ...relativeDirectory.split('/'));
     let entries: Dirent[];
     try {
       entries = readdirSync(directory, { withFileTypes: true });
@@ -418,7 +473,7 @@ function walkSelectedFiles(
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const entry of entries) {
-      const sourcePath = join(directory, entry.name);
+      const sourcePath = `${relativeDirectory}/${entry.name}`;
       const displayPath = displayDirectory
         ? `${displayDirectory}/${entry.name}`
         : entry.name;
@@ -453,17 +508,21 @@ function walkSelectedFiles(
       }
     }
   };
-  walk(root, '');
+  walk(rootPath, '');
   return count;
 }
 
-function assertSelfContainedGit(workdir: string): void {
-  const gitPath = join(workdir, '.git');
+function assertSelfContainedGit(source: SourceInfo, workdirPath: string): void {
+  assertContainedDirectoryPath(source.sourceRoot, workdirPath);
+  const gitPath = join(source.sourceRoot, workdirPath, '.git');
   const git = stat(gitPath);
   if (git === undefined) return;
   if (git.isSymbolicLink()) throw new Error('external Git link is a symlink');
   if (git.isFile()) {
-    const body = readRegularFile(workdir, '.git').toString('utf8');
+    const body = readAuthenticatedSourceFile(
+      source,
+      `${workdirPath}/.git`,
+    ).toString('utf8');
     if (/^\s*gitdir\s*:/im.test(body)) {
       throw new Error('external Git link is not self-contained');
     }
@@ -472,37 +531,31 @@ function assertSelfContainedGit(workdir: string): void {
   if (!git.isDirectory())
     throw new Error('Git metadata is not a regular directory');
   for (const pointer of [
-    join(gitPath, 'commondir'),
-    join(gitPath, 'gitdir'),
-    join(gitPath, 'objects', 'info', 'alternates'),
+    `${workdirPath}/.git/commondir`,
+    `${workdirPath}/.git/gitdir`,
+    `${workdirPath}/.git/objects/info/alternates`,
   ]) {
-    const pointerStat = stat(pointer);
+    const fullPointer = join(source.sourceRoot, pointer);
+    const pointerStat = stat(fullPointer);
     if (pointerStat === undefined) continue;
     if (pointerStat.isSymbolicLink() || !pointerStat.isFile()) {
-      throw new Error(
-        `external Git link is not a regular pointer: ${relative(workdir, pointer)}`,
-      );
+      throw new Error(`external Git link is not a regular pointer: ${pointer}`);
     }
-    const body = readRegularFile(dirname(pointer), basename(pointer))
+    const body = readAuthenticatedSourceFile(source, pointer)
       .toString('utf8')
       .trim();
-    if (body !== '')
-      throw new Error(
-        `external Git link found in ${relative(workdir, pointer)}`,
-      );
+    if (body !== '') throw new Error(`external Git link found in ${pointer}`);
   }
 }
 
 function copySelected(
+  source: SourceInfo,
   selected: readonly SelectedFile[],
   destinationRoot: string,
 ): void {
   ensureDestinationDirectory(destinationRoot);
   for (const file of selected) {
-    const bytes = readRegularFile(
-      dirname(file.sourcePath),
-      basename(file.sourcePath),
-    );
+    const bytes = readAuthenticatedSourceFile(source, file.sourcePath);
     const destination = join(
       destinationRoot,
       ...file.destinationPath.split('/'),
@@ -575,8 +628,21 @@ export function prepareLegacyInput(
   runPath: string,
   allocation: GradeAllocation,
 ): GradingInput {
-  const info = sourceAuthentication(runPath);
-  const verdict = readLegacyVerdict(info.sourceRoot);
+  const safeAllocation = assertGradeAllocationDisjoint(runPath, allocation);
+  const info = authenticateRetainedSource(runPath);
+  const verdict = readTerminalVerdict(info);
+  return prepareLegacyInputFromSource(info, verdict, safeAllocation);
+}
+
+export function prepareLegacyInputFromSource(
+  info: SourceInfo,
+  verdict: FinalVerdict,
+  allocation: GradeAllocation,
+): GradingInput {
+  const safeAllocation = assertGradeAllocationDisjoint(
+    info.sourceRoot,
+    allocation,
+  );
   const runId =
     info.authentication?.kind === 'export'
       ? info.authentication.entry.run_id
@@ -610,10 +676,11 @@ export function prepareLegacyInput(
     }
   }
 
-  const workdir = join(info.sourceRoot, 'coding-agent-workdir');
+  const workdirPath = 'coding-agent-workdir';
+  const workdir = join(info.sourceRoot, workdirPath);
   if (stat(workdir) !== undefined) {
-    requireRealDirectory(workdir, 'retained workdir');
-    assertSelfContainedGit(workdir);
+    assertContainedDirectoryPath(info.sourceRoot, workdirPath);
+    assertSelfContainedGit(info, workdirPath);
   }
 
   const selected: SelectedFile[] = [];
@@ -621,15 +688,16 @@ export function prepareLegacyInput(
   const trajectory = join(info.sourceRoot, 'trajectory.json');
   if (stat(trajectory) !== undefined) {
     requireRegularFile(trajectory, 'trajectory.json');
-    addSelected(selected, trajectory, 'trajectory.json');
+    addSelected(selected, 'trajectory.json', 'trajectory.json');
   }
 
   if (info.authentication?.kind === 'export') {
     const rawSessions = join(info.sourceRoot, 'raw-sessions');
     if (stat(rawSessions) !== undefined) {
-      requireRealDirectory(rawSessions, 'raw session tree');
+      assertContainedDirectoryPath(info.sourceRoot, 'raw-sessions');
       walkSelectedFiles(
-        rawSessions,
+        info.sourceRoot,
+        'raw-sessions',
         (sourcePath, displayPath) =>
           addSelected(selected, sourcePath, `raw-sessions/${displayPath}`),
         false,
@@ -641,9 +709,10 @@ export function prepareLegacyInput(
     for (const [rootPath, label] of DIRECT_SESSION_ROOTS) {
       const root = join(info.sourceRoot, rootPath);
       if (stat(root) === undefined) continue;
-      requireRealDirectory(root, `raw session tree ${rootPath}`);
+      assertContainedDirectoryPath(info.sourceRoot, rootPath);
       walkSelectedFiles(
-        root,
+        info.sourceRoot,
+        rootPath,
         (sourcePath, displayPath) =>
           addSelected(
             selected,
@@ -660,7 +729,8 @@ export function prepareLegacyInput(
   let outputCount = 0;
   if (stat(workdir) !== undefined) {
     outputCount = walkSelectedFiles(
-      workdir,
+      info.sourceRoot,
+      workdirPath,
       (sourcePath, displayPath) =>
         addSelected(selected, sourcePath, `output/${displayPath}`),
       true,
@@ -676,11 +746,11 @@ export function prepareLegacyInput(
         : 0,
   );
   const destinationRoot = join(
-    resolve(allocation.gradeDir),
+    resolve(safeAllocation.gradeDir),
     'input',
     'evidence',
   );
-  copySelected(selected, destinationRoot);
+  copySelected(info, selected, destinationRoot);
 
   const completion = finishCompletion(verdict);
   const limitations: string[] = [];

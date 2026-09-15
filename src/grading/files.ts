@@ -122,6 +122,34 @@ function assertContainedRegularPath(root: string, path: string): string {
   return current;
 }
 
+/** Validate a source-root-relative directory without following any path
+ * component. Callers use this before recursive traversal so an ancestor link
+ * cannot redirect a selected evidence tree outside the retained run. */
+export function assertContainedDirectoryPath(
+  root: string,
+  path: string,
+): string {
+  RelativePathSchema.parse(path);
+  assertRealDirectory(root);
+  let current = root;
+  for (const component of path.split('/')) {
+    current = join(current, component);
+    let stats: Stats;
+    try {
+      stats = lstatSync(current);
+    } catch (error: unknown) {
+      throw fileError(path, `path is missing: ${String(error)}`);
+    }
+    if (stats.isSymbolicLink()) {
+      throw fileError(path, 'path contains a symlink');
+    }
+    if (!stats.isDirectory()) {
+      throw fileError(path, 'path contains a non-directory component');
+    }
+  }
+  return current;
+}
+
 /** Read a contained regular file without following its final path component.
  * The descriptor and path inode are checked again after reading so a source
  * replacement cannot silently turn an authenticated file into another file. */
@@ -295,13 +323,43 @@ export function copyRegularFiles(
   sourceRoot: string,
   destinationRoot: string,
   paths: readonly string[],
+  expectedFiles?: readonly EvidenceFile[],
 ): EvidenceFile[] {
   assertRealDirectory(sourceRoot);
   ensureDirectoryChain(destinationRoot);
-  const copied: EvidenceFile[] = [];
+  const expected = new Map<string, EvidenceFile>();
+  if (expectedFiles !== undefined) {
+    for (const file of expectedFiles) {
+      const parsed = EvidenceFileSchema.parse(file);
+      if (expected.has(parsed.path)) {
+        throw new Error(
+          `authenticated evidence inventory has duplicate path: ${parsed.path}`,
+        );
+      }
+      expected.set(parsed.path, parsed);
+    }
+  }
+  const pending: { path: string; bytes: Buffer }[] = [];
   for (const path of paths) {
     RelativePathSchema.parse(path);
+    const expectedFile =
+      expectedFiles === undefined ? undefined : expected.get(path);
+    if (expectedFiles !== undefined && expectedFile === undefined) {
+      throw new Error(`authenticated evidence inventory omits ${path}`);
+    }
     const bytes = readRegularFile(sourceRoot, path);
+    const actual = digestBytes(bytes);
+    if (
+      expectedFile !== undefined &&
+      (actual.size !== expectedFile.size ||
+        actual.sha256 !== expectedFile.sha256)
+    ) {
+      throw new Error(`authenticated evidence mismatch for ${path}`);
+    }
+    pending.push({ path, bytes });
+  }
+  const copied: EvidenceFile[] = [];
+  for (const { path, bytes } of pending) {
     const destination = join(destinationRoot, ...path.split('/'));
     ensureDirectoryChain(dirname(destination));
     writeFileSync(destination, bytes, { flag: 'wx', mode: 0o600 });

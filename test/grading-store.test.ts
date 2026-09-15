@@ -1,16 +1,28 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import type {
   CriterionResult,
   GradeRecord,
   PreparedGrade,
 } from '../src/contracts/grading.ts';
-import { prepareRetainedInput } from '../src/grading/input.ts';
+import { inventoryFiles } from '../src/grading/files.ts';
+import {
+  prepareConversationInput,
+  prepareRetainedInput,
+} from '../src/grading/input.ts';
 import { loadRecipe, parseRubric } from '../src/grading/recipe.ts';
 import {
   allocateGrade,
+  allocateInitialGrade,
   freezeRequest,
   publishGrade,
 } from '../src/grading/store.ts';
@@ -122,6 +134,106 @@ test('allocation creates independent UUID directories and discoverable request p
         source_path: allocation.sourcePath,
       });
     }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('retained allocation refuses canonical source overlap before mutating the source', () => {
+  const fixture = createGradingFixture();
+  try {
+    const before = inventoryFiles(fixture.runDir);
+    const mode = statSync(fixture.runDir).mode;
+
+    expect(() =>
+      allocateGrade(join(fixture.runDir, 'grades'), fixture.runDir),
+    ).toThrow(/overlap|source|grade/i);
+    expect(inventoryFiles(fixture.runDir)).toEqual(before);
+    expect(statSync(fixture.runDir).mode).toBe(mode);
+    expect(existsSync(join(fixture.runDir, 'grades'))).toBe(false);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('initial allocation explicitly permits private run grading before terminal publication', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'initial-run');
+    mkdirSync(runDir, { recursive: true });
+    const allocation = allocateInitialGrade(runDir);
+
+    expect(allocation.gradeDir.startsWith(join(runDir, 'grading'))).toBe(true);
+    expect(existsSync(join(allocation.gradeDir, 'request.json'))).toBe(true);
+
+    const terminalRun = join(fixture.root, 'terminal-initial-run');
+    mkdirSync(terminalRun, { recursive: true });
+    writeFileSync(join(terminalRun, 'verdict.json'), '{}\n');
+    const before = inventoryFiles(terminalRun);
+    expect(() => allocateInitialGrade(terminalRun)).toThrow(/terminal|sealed/i);
+    expect(inventoryFiles(terminalRun)).toEqual(before);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('initial allocation remains usable when the request is frozen before terminal publication', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'initial-conversation');
+    const evidence = join(runDir, 'evidence');
+    mkdirSync(join(evidence, 'output'), { recursive: true });
+    mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+    writeFileSync(
+      join(evidence, 'conversation.json'),
+      JSON.stringify({
+        status: 'completed',
+        endpoint: 'delivery',
+        reason: 'done',
+        timestamp: '2026-09-14T00:00:00.000Z',
+        evidence: { path: 'output/answer.txt', quote: 'done' },
+      }),
+    );
+    writeFileSync(join(evidence, 'output', 'answer.txt'), 'done\n');
+    writeFileSync(
+      join(evidence, 'index.json'),
+      JSON.stringify({ files: ['conversation.json', 'output/answer.txt'] }),
+    );
+    writeFileSync(
+      join(runDir, 'conversation-input', 'rubric.md'),
+      readFileSync(fixture.rubricPath),
+    );
+
+    const allocation = allocateInitialGrade(runDir);
+    const input = prepareConversationInput(runDir);
+    const rubric = parseRubric(readFileSync(fixture.rubricPath, 'utf8'));
+    const recipe = loadRecipe(fixture.recipePath);
+    const prepared: PreparedGrade = {
+      allocation,
+      input,
+      rubric,
+      recipe,
+      recipePath: fixture.recipePath,
+      recipeBytes: readFileSync(fixture.recipePath, 'utf8'),
+      implementations: [
+        {
+          check_id: 'check-001',
+          kind: 'executable',
+          path: fixture.checkerPath,
+          sha256: hash(readFileSync(fixture.checkerPath, 'utf8')),
+          source_revision: null,
+          runtime_version: 'bun-test',
+        },
+      ],
+      connections: { 'check-001': null },
+    };
+
+    expect(freezeRequest(prepared)).toMatch(/^[a-f0-9]{64}$/);
+    expect(
+      JSON.parse(
+        readFileSync(join(allocation.gradeDir, 'request.json'), 'utf8'),
+      ),
+    ).toMatchObject({ status: 'frozen', grade_id: allocation.gradeId });
   } finally {
     fixture.cleanup();
   }

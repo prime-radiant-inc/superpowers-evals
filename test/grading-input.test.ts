@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -13,6 +14,7 @@ import { exportRuns } from '../src/export-runs/index.ts';
 import {
   assertInventory,
   assertLogicalEvidence,
+  copyRegularFiles,
   inventoryFiles,
 } from '../src/grading/files.ts';
 import {
@@ -363,6 +365,230 @@ test('real exported legacy payloads use the BundleManifest format and retain onl
     expect(
       input.files.some((file) => file.path.startsWith('gauntlet-agent/')),
     ).toBe(false);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('conversation imports authenticate indexed evidence and reject post-manifest changes', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'conversation-attempt');
+    const evidence = join(runDir, 'evidence');
+    mkdirSync(join(evidence, 'output'), { recursive: true });
+    mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+    const verdict = JSON.parse(
+      readFileSync(join(fixture.runDir, 'verdict.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    const campaign = {
+      campaign_id: 'campaign-conversation',
+      comparison_id: 'comparison-conversation',
+      block_id: 'block-conversation',
+      sample_id: 'sample-conversation',
+      execution_attempt_id: 'attempt-conversation',
+    };
+    verdict['campaign'] = campaign;
+    writeFileSync(join(runDir, 'verdict.json'), `${JSON.stringify(verdict)}\n`);
+    writeFileSync(
+      join(evidence, 'conversation.json'),
+      JSON.stringify({
+        status: 'completed',
+        endpoint: 'delivery',
+        reason: 'done',
+        timestamp: '2026-09-14T00:00:00.000Z',
+        evidence: { path: 'output/answer.txt', quote: 'done' },
+      }),
+    );
+    writeFileSync(join(evidence, 'output', 'answer.txt'), 'done\n');
+    writeFileSync(join(evidence, 'checks.json'), '[]');
+    writeFileSync(
+      join(evidence, 'index.json'),
+      JSON.stringify({
+        files: ['conversation.json', 'checks.json', 'output/answer.txt'],
+      }),
+    );
+    writeFileSync(
+      join(runDir, 'conversation-input', 'rubric.md'),
+      readFileSync(fixture.rubricPath),
+    );
+    writeAttemptManifest(runDir, campaign);
+
+    const firstAllocation = allocateGrade(fixture.gradesRoot, runDir);
+    const firstInput = prepareRetainedInput(runDir, firstAllocation);
+    expect(firstInput.provenance['authentication']).toBe('attempt-manifest');
+    expect(firstInput.provenance['campaign']).toEqual(campaign);
+
+    writeFileSync(join(evidence, 'output', 'answer.txt'), 'tampered\n');
+
+    const allocation = allocateGrade(fixture.gradesRoot, runDir);
+    expect(() => prepareRetainedInput(runDir, allocation)).toThrow(
+      /authenticated manifest|checksum|mismatch/i,
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('conversation imports reject malformed authentication instead of bypassing it', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'conversation-malformed-auth');
+    const evidence = join(runDir, 'evidence');
+    mkdirSync(join(evidence, 'output'), { recursive: true });
+    mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+    writeFileSync(
+      join(runDir, 'verdict.json'),
+      readFileSync(join(fixture.runDir, 'verdict.json')),
+    );
+    writeFileSync(
+      join(evidence, 'conversation.json'),
+      JSON.stringify({
+        status: 'completed',
+        endpoint: 'delivery',
+        reason: 'done',
+        timestamp: '2026-09-14T00:00:00.000Z',
+        evidence: { path: 'output/answer.txt', quote: 'done' },
+      }),
+    );
+    writeFileSync(join(evidence, 'output', 'answer.txt'), 'done\n');
+    writeFileSync(
+      join(evidence, 'index.json'),
+      JSON.stringify({ files: ['conversation.json', 'output/answer.txt'] }),
+    );
+    writeFileSync(
+      join(runDir, 'conversation-input', 'rubric.md'),
+      readFileSync(fixture.rubricPath),
+    );
+    writeFileSync(join(runDir, 'manifest.json'), '{ malformed auth\n');
+
+    const allocation = allocateGrade(fixture.gradesRoot, runDir);
+    expect(() => prepareRetainedInput(runDir, allocation)).toThrow(
+      /authenticated manifest|JSON|invalid/i,
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('active indexed conversation sources are refused without source mutation', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'active-conversation');
+    const evidence = join(runDir, 'evidence');
+    mkdirSync(join(evidence, 'output'), { recursive: true });
+    mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+    writeFileSync(
+      join(evidence, 'conversation.json'),
+      JSON.stringify({
+        status: 'completed',
+        endpoint: 'delivery',
+        reason: 'still active',
+        timestamp: '2026-09-14T00:00:00.000Z',
+        evidence: { path: 'output/answer.txt', quote: 'done' },
+      }),
+    );
+    writeFileSync(join(evidence, 'output', 'answer.txt'), 'done\n');
+    writeFileSync(join(evidence, 'checks.json'), '[]');
+    writeFileSync(
+      join(evidence, 'index.json'),
+      JSON.stringify({
+        files: ['conversation.json', 'checks.json', 'output/answer.txt'],
+      }),
+    );
+    writeFileSync(
+      join(runDir, 'conversation-input', 'rubric.md'),
+      readFileSync(fixture.rubricPath),
+    );
+    const before = inventoryFiles(evidence);
+    const allocation = allocateGrade(fixture.gradesRoot, runDir);
+
+    expect(() => prepareRetainedInput(runDir, allocation)).toThrow(
+      /terminal|finished|verdict|sealed/i,
+    );
+    expect(inventoryFiles(evidence)).toEqual(before);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('legacy direct session imports reject ancestor symlinks', () => {
+  const fixture = createGradingFixture();
+  try {
+    const homeOutside = join(fixture.root, 'outside-home');
+    mkdirSync(join(homeOutside, '.codex', 'sessions'), { recursive: true });
+    writeFileSync(
+      join(homeOutside, '.codex', 'sessions', 'rollout.jsonl'),
+      '{"outside":true}\n',
+    );
+    const homeLinkRun = join(fixture.root, 'home-link-run');
+    mkdirSync(join(homeLinkRun, 'coding-agent-workdir'), { recursive: true });
+    writeFileSync(
+      join(homeLinkRun, 'verdict.json'),
+      readFileSync(join(fixture.runDir, 'verdict.json')),
+    );
+    symlinkSync(homeOutside, join(homeLinkRun, 'home'), 'dir');
+    const homeLinkAllocation = allocateGrade(fixture.gradesRoot, homeLinkRun);
+    expect(() => prepareRetainedInput(homeLinkRun, homeLinkAllocation)).toThrow(
+      /symlink|real directory|retained evidence/i,
+    );
+
+    const codexOutside = join(fixture.root, 'outside-codex');
+    mkdirSync(join(codexOutside, 'sessions'), { recursive: true });
+    writeFileSync(
+      join(codexOutside, 'sessions', 'rollout.jsonl'),
+      '{"outside":true}\n',
+    );
+    const codexLinkRun = join(fixture.root, 'codex-link-run');
+    mkdirSync(join(codexLinkRun, 'home'), { recursive: true });
+    writeFileSync(
+      join(codexLinkRun, 'verdict.json'),
+      readFileSync(join(fixture.runDir, 'verdict.json')),
+    );
+    symlinkSync(codexOutside, join(codexLinkRun, 'home', '.codex'), 'dir');
+    const codexLinkAllocation = allocateGrade(fixture.gradesRoot, codexLinkRun);
+    expect(() =>
+      prepareRetainedInput(codexLinkRun, codexLinkAllocation),
+    ).toThrow(/symlink|real directory|retained evidence/i);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('copyRegularFiles checks copied bytes against an authenticated inventory', () => {
+  const fixture = createGradingFixture();
+  try {
+    const source = join(fixture.root, 'copy-source');
+    const destination = join(fixture.root, 'copy-destination');
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, 'answer.txt'), 'original\n');
+    const expected = inventoryFiles(source);
+    writeFileSync(join(source, 'answer.txt'), 'replacement\n');
+
+    expect(() =>
+      copyRegularFiles(source, destination, ['answer.txt'], expected),
+    ).toThrow(/authenticated|checksum|size|mismatch/i);
+    expect(existsSync(join(destination, 'answer.txt'))).toBe(false);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('retained input rejects fabricated allocations inside the source before reading or writing', () => {
+  const fixture = createGradingFixture();
+  try {
+    const before = inventoryFiles(fixture.runDir);
+    const mode = statSync(fixture.runDir).mode;
+    const fabricated = {
+      gradeId: 'fabricated-grade',
+      gradeDir: join(fixture.runDir, 'fabricated-grade'),
+      sourcePath: fixture.runDir,
+    };
+
+    expect(() => prepareRetainedInput(fixture.runDir, fabricated)).toThrow(
+      /overlap|source|grade/i,
+    );
+    expect(inventoryFiles(fixture.runDir)).toEqual(before);
+    expect(statSync(fixture.runDir).mode).toBe(mode);
   } finally {
     fixture.cleanup();
   }
