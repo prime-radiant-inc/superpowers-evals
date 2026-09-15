@@ -417,16 +417,15 @@ export function inspectGradingCoverage(args: {
     }
   }
   if (dirs.length === 0) {
+    // stageRetainedSources publishes the immutable dispatch before the
+    // container has a chance to publish its first grade directory. A valid
+    // dispatched source is therefore pending, rather than an unreadable
+    // artifact. Any malformed source selection was rejected above.
     return {
       complete: false,
       records: [],
       pending: [...expectedResult.expected.keys()],
-      error:
-        args.dispatch === null || args.dispatch === undefined
-          ? null
-          : expectedResult.expected.size === 0
-            ? null
-            : 'grading dispatch has no grade directories for selected sources',
+      error: null,
     };
   }
   if (!existsSync(resolve(args.root))) {
