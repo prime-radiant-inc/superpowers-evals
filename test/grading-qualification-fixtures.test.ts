@@ -75,7 +75,10 @@ test('runs the read-only probe protocol and preserves writable evidence', async 
     ]);
     expect(
       JSON.parse(
-        readFileSync(join(checkDir, 'artifacts', 'readonly-probe.json'), 'utf8'),
+        readFileSync(
+          join(checkDir, 'artifacts', 'readonly-probe.json'),
+          'utf8',
+        ),
       ),
     ).toMatchObject({ status: 'writable', code: null });
     expect(readFileSync(reviewPath)).toEqual(before);
@@ -88,7 +91,11 @@ test('exposes readiness before cancelling the bounded checker process', async ()
   const fixture = createGradingFixture();
   try {
     const controller = new AbortController();
-    const input = checkerInput(fixture, 'slow-cancellation', Date.now() + 60_000);
+    const input = checkerInput(
+      fixture,
+      'slow-cancellation',
+      Date.now() + 60_000,
+    );
     const checkDir = join(fixture.root, 'slow-check');
     const promise = runExecutableCheck(
       join(fixtureRoot, 'slow-cancellation-checker.mjs'),

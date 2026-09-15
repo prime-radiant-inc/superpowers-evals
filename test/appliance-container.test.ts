@@ -3130,7 +3130,13 @@ test('no source file can construct an arbitrary or Quorum exec without a lease',
       .map(([module]) => module)
       .sort();
 
-  expect(importersOf('scopedExecContainerArgs')).toEqual(['process.ts']);
+  // Both live-run and retained-grading workers recover an immutable lease
+  // before constructing their command. The builder remains the only scoped
+  // exec construction seam; each caller must pass its recovered lease.
+  expect(importersOf('scopedExecContainerArgs')).toEqual([
+    'grading.ts',
+    'process.ts',
+  ]);
   expect(importersOf('runInLeasedContainer')).toEqual(['preflight.ts']);
   expect(importersOf('runRecordedContainerLifecycle')).toEqual(['process.ts']);
   expect(importersOf('reconcileScopedContainer')).toEqual(['preflight.ts']);

@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 
+// biome-ignore lint/style/noProcessEnv: the executable protocol passes its input through this environment variable.
 const inputPath = process.env.QUORUM_CHECK_INPUT;
 if (!inputPath) {
   process.stderr.write('QUORUM_CHECK_INPUT is required\n');

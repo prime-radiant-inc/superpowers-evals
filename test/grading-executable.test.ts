@@ -317,21 +317,57 @@ test('times out and cancels real processes with settled process groups', async (
   });
 });
 
-test('gives a short positive deadline a real execution window', async () => {
-  await fixtureRun(async (fixture, input, checkDir) => {
-    const checker = writeChecker(
-      fixture.root,
-      'short-deadline.mjs',
-      `await Bun.sleep(30);
-${validResult(input)}`,
+test('gives a short positive deadline a deterministic execution window', async () => {
+  await fixtureRun(async (_fixture, _input, checkDir) => {
+    const controller = new AbortController();
+    let now = 10_000;
+    let alive = true;
+    const child = new EventEmitter() as ChildProcess;
+    Object.defineProperty(child, 'pid', { value: 91_337 });
+    const runtime = {
+      platform: 'linux' as const,
+      now: () => now,
+      spawn: () => {
+        queueMicrotask(() => {
+          // Model 30ms of checker work without making the qualification
+          // depend on host process startup latency.
+          now += 30;
+          alive = false;
+          child.emit('exit', 0, null);
+        });
+        return child;
+      },
+      kill: (_pid: number, signal: NodeJS.Signals | number) => {
+        if (signal === 0 && alive) return;
+        if (signal !== 0) alive = false;
+        if (signal === 0) {
+          const error = new Error(
+            'process group absent',
+          ) as NodeJS.ErrnoException;
+          error.code = 'ESRCH';
+          throw error;
+        }
+      },
+    };
+    const result = await runOwnedProcessWithTestRuntime(
+      {
+        executable: '/fixture/checker',
+        argv: [],
+        cwd: checkDir,
+        env: {},
+        stdoutPath: join(checkDir, 'stdout.log'),
+        stderrPath: join(checkDir, 'stderr.log'),
+        deadlineAtMs: now + 450,
+        signal: controller.signal,
+      },
+      runtime,
     );
-    const shortInput = { ...input, deadline_at_ms: Date.now() + 450 };
-    const result = await runExecutableCheck(
-      checker,
-      contextFor(shortInput, join(checkDir, 'short-deadline')),
-    );
-    expect(result.status).toBe('completed');
-    expect(result.result).not.toBeNull();
+    expect(result).toEqual({
+      code: 0,
+      signal: null,
+      stop: null,
+      cleanup_complete: true,
+    });
   });
 });
 

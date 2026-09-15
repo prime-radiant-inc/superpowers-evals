@@ -2,6 +2,7 @@
 
 import { join } from 'node:path';
 
+// biome-ignore lint/style/noProcessEnv: the executable protocol passes its input through this environment variable.
 const inputPath = process.env.QUORUM_CHECK_INPUT;
 if (!inputPath) {
   process.stderr.write('QUORUM_CHECK_INPUT is required\n');
@@ -51,9 +52,12 @@ const evidence = [
 const criteria = input.criteria.map((criterion) => ({
   criterion_id: criterion.criterion_id,
   verdict: 'pass',
-  observation: 'The checker-visible evidence root rejected a new file with Linux EROFS.',
-  basis: 'The deterministic checker attempted a new-file write and recorded the kernel error in readonly-probe.json.',
-  limitations: 'This transport probe does not assess semantic grading accuracy.',
+  observation:
+    'The checker-visible evidence root rejected a new file with Linux EROFS.',
+  basis:
+    'The deterministic checker attempted a new-file write and recorded the kernel error in readonly-probe.json.',
+  limitations:
+    'This transport probe does not assess semantic grading accuracy.',
   evidence,
 }));
 process.stdout.write(

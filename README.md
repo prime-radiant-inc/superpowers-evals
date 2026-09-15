@@ -157,6 +157,24 @@ check design. Appliance preparation, source synchronization, credential
 requirements, cancellation, and terminal-state rules remain in the
 [appliance runbook](docs/appliance-runbook.md).
 
+## Grade retained runs
+
+Reassess a terminal run with an explicit recipe and preserve each invocation's
+criterion judgments, evidence and accounting:
+
+```bash
+bun run quorum grade results/<run> --grader ./graders/whole.yaml --grades-root ./grades
+bun run quorum grades results/<run> --grades-root ./grades --json
+bun run quorum show ./grades/<grade-id>
+```
+
+Recipes can use the built-in Gauntlet assessor, executable custom checkers, or
+split criteria between them. Regrading consumes retained evidence without
+repeating subject execution. See [the grading guide](docs/grading.md) for an
+executable example, recipes, credentials, history and exit codes, and the
+[qualification record](docs/experiments/2026-09-15-retained-grading-qualification.md)
+for native EROFS/cancellation evidence and earlier image-build negatives.
+
 ## Shared Eval Appliance
 
 Use `evals-appliance campaign register|list|status|run|cancel|costs|report` for
@@ -319,6 +337,8 @@ costs.
   story/AC craft, setup helpers, check verbs, and authoring traps.
 - [docs/appliance-runbook.md](docs/appliance-runbook.md) - shared remote
   appliance operating rules for agents.
+- [docs/grading.md](docs/grading.md) - retained-run grading, checker recipes,
+  executable protocol and immutable assessment history.
 - [docs/coding-agent-care-and-feeding.md](docs/coding-agent-care-and-feeding.md)
   - credentials, sweeps, per-agent runtime notes, and troubleshooting.
 - [docs/adding-a-coding-agent.md](docs/adding-a-coding-agent.md) - checklist
@@ -449,6 +469,9 @@ bun run quorum run-all --coding-agents claude,codex --jobs 2
 bun run quorum run-all --coding-agents claude --credentials sonnet,haiku --jobs 2
 bun run quorum show <run-or-batch-id>
 bun run quorum costs <run-or-batch-id>
+bun run quorum grade <retained-run-path> --grader <recipe-path> --grades-root ./grades
+bun run quorum grades <retained-run-path> --grades-root ./grades --json
+bun run quorum show ./grades/<grade-id>
 ```
 
 `quorum check` with no arguments validates every scenario and `credentials.yaml`.
@@ -522,12 +545,19 @@ launches a real CLI. `scheduler/` is the shared concurrency engine under
 `run-all/`. The dashboard is a separate read-only package that scans `results/`
 and `grid-manifest.json`. `env.ts` is the only module that reads `process.env`.
 
+`grading/` owns retained evidence adapters, recipe/rubric validation, finite
+checker execution, structured results, accounting and immutable grade history.
+The conversation runner uses its shared Gauntlet adapter for the initial
+assessment. `appliance/grading.ts` adds grading-only job submission and lifecycle
+over the existing appliance ownership primitives.
+
 ```text
 src/
-  cli/                  commander CLI: run, list, new, check, show, costs, run-all, grid-manifest
+  cli/                  commander CLI: run, list, new, check, show, costs, run-all, grid-manifest, grade, grades
     index.ts              command wiring + run / costs / run-all / grid-manifest actions
     render.ts             verdict renderer for triage (quorum show)
     render-batch.ts       batch-matrix renderer (quorum show <batch>)
+    grade.ts              retained-grade commands; render-grade.ts grade/history readout
     resolve-target.ts     run/batch target resolution; scenario.ts scenario loading
   runner/               per-run orchestration (one scenario × one Coding-Agent)
     index.ts              setup → pre-checks → gauntlet drive → capture → post-checks → compose
@@ -543,6 +573,7 @@ src/
   obol/                 obol cost estimation (session-log + gauntlet sidecar)
   economics.ts          token-cost composition → coding-agent-token-usage.json
   composer.ts           three-valued verdict from the gauntlet + checks layers
+  grading/              retained evidence, checker recipes/processes, criterion results and history
   checks/               sources prelude.sh + checks.sh, runs pre()/post(), collects check records
     prelude.sh            bare-verb DSL: defines each check verb as a bash function that
                           delegates to the TS dispatchers (no bin/ shims, no PATH prepend)

@@ -123,6 +123,83 @@ credential and suite configuration only. Historical artifacts remain unchanged a
 runtime-compatible inputs. Source tests do not establish installed cutover,
 Linux qualification, live credentials or provider readiness.
 
+## Retained grading
+
+Submit retained sources through the installed helper:
+
+```bash
+evals-appliance grade <retained-run-path> --grader <recipe-path> --detach --json
+evals-appliance status <job-id> --json
+evals-appliance show <job-id> --json
+evals-appliance costs <job-id> --json
+evals-appliance cancel <job-id> --json
+```
+
+The submission returns a grading job ID. Its persisted request freezes the
+selected source paths, recipe identity, evals/Gauntlet revisions and grading-only
+credential scope. Recipe files, explicit rubric files and executable checkers
+must be regular tracked files in the pinned clean evals checkout. Install their
+runtime dependencies before submission. See [the grading guide](grading.md) for
+recipe and executable examples.
+
+Configure an absolute `grading_root` in `appliance.json`, outside all selected
+run trees. It defaults to `<appliance-root>/grades`. The helper records resulting
+grade directories on the job; it does not allocate a Coding-Agent run or a
+campaign attempt. Original run verdicts, campaign manifests and headline reports
+remain historical results.
+
+The container receives read-only retained-source mounts and a separate read-only
+normalized evidence mirror used as the checker's actual evidence root. New
+grades and checker artifacts go to writable grading output. A deterministic
+recipe with no selected credential works without a credential bundle. A
+credentialed recipe gets only its selected checker projections, without subject
+credentials or subject OAuth homes. The grading command does not initiate login.
+
+The ordinary inner `quorum grade` returns 0 for a complete pass, 1 for a complete
+semantic failure, and 2 for refusals or incomplete/uncertain assessment. The
+outer helper also reports its job lifecycle: an image-build, launch or ownership
+failure is an appliance failure. Inspect both job state and grade results.
+Status, show, costs and cancellation use recorded state and remain available
+when credential material is absent or broken. A job can be in flight before its
+first grade directory exists; that does not establish completion.
+
+### Unresolved cleanup
+
+The worker keeps its run, sync and shared live-spend locks through captured
+container cleanup and retirement of private material. If it cannot confirm
+termination, the job is quarantined and an owner-bound durable quarantine record
+fences the shared lease. New work remains refused even after the original
+worker dies or its heartbeat becomes stale. There is no automatic clearing or
+resume operation.
+
+Use the recorded job/container identity for status and termination. Explicit
+repair requires confirming that the captured container has stopped before a
+maintainer repairs the affected lock state. Keep the failed job and evidence;
+never treat an uncertain cleanup as permission to launch another job. Ordinary
+unquarantined crash-reclamation behavior is unchanged.
+
+### Qualification status
+
+The configured native x86_64 appliance completed the retained-grading
+demonstration recorded in the
+[retained-grading qualification record](experiments/2026-09-15-retained-grading-qualification.md)
+at Quorum `1f06ed8432d1b45ad6c12656699dfd30efe81718` and Gauntlet
+`a838f58c1e51ee0c75d33460f52e0105f95ec7ee`. The read-only checker produced a
+completed grade with an actual Linux `EROFS` while writing beneath
+`CheckerInput.evidence_root`. A bounded slow checker produced a readiness
+artifact; status/show/costs returned running, cancellation returned cancelled,
+and the terminal readouts returned cancelled with cleanup complete. The
+authoritative job, grade and source-inventory pointers are in
+`native-appliance/records/native-qualification-final.json` under the local
+qualification artifact directory.
+
+Four earlier local installed-helper submissions stopped during image build
+(Buildx, network authorization, platform manifest and Bun emulation failures).
+Those negative results remain in the experiment record. They do not change the
+native qualification, and none establishes semantic grading accuracy. Process
+fixtures and mount-argument tests provide separate portable coverage; they are
+not substitutes for the native evidence above.
+
 ## Before Launch
 
 Start with a read-only health check. `doctor` must not fetch, checkout, build,
