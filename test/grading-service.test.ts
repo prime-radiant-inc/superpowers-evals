@@ -290,10 +290,12 @@ test('typed provider authentication stops later checks and selected sources', as
       'not_started',
     ]);
     expect(grades[0]?.error).toContain('provider rejected assessment');
-    expect(grades[1]?.status).toBe('cancelled');
-    expect(
-      grades[1]?.checks.every((check) => check.status === 'cancelled'),
-    ).toBe(true);
+    expect(grades[1]?.status).toBe('completed');
+    expect(grades[1]?.error).toContain('provider rejected assessment');
+    expect(grades[1]?.checks.map((check) => check.status)).toEqual([
+      'not_started',
+      'not_started',
+    ]);
     const calls = readFileSync(join(first.root, 'provider-calls.log'), 'utf8')
       .trim()
       .split('\n');

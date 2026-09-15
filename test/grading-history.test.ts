@@ -9,9 +9,16 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { renderGradeHistory } from '../src/cli/render-grade.ts';
+import type { PreparedGrade } from '../src/contracts/grading.ts';
 import { listGradeHistory } from '../src/grading/history.ts';
+import { prepareConversationInput } from '../src/grading/input.ts';
+import { loadRecipe, parseRubric } from '../src/grading/recipe.ts';
 import { gradeRetainedRuns } from '../src/grading/service.ts';
-import { allocateGrade } from '../src/grading/store.ts';
+import {
+  allocateGrade,
+  allocateInitialGrade,
+  freezeRequest,
+} from '../src/grading/store.ts';
 import { createGradingFixture } from './grading-fixture.ts';
 
 test('history includes terminal grades and allocated requests without hiding incomplete work', async () => {
@@ -121,6 +128,70 @@ test('history keeps real allocation placeholders and refused terminal records vi
       expect.objectContaining({
         grade: expect.objectContaining({ status: 'refused' }),
         state: 'terminal',
+      }),
+    ]);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('history keeps a frozen incomplete initial request visible before terminal publication', () => {
+  const fixture = createGradingFixture();
+  const runDir = join(fixture.root, 'initial-conversation');
+  try {
+    const evidence = join(runDir, 'evidence');
+    mkdirSync(join(evidence, 'output'), { recursive: true });
+    mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+    writeFileSync(
+      join(evidence, 'conversation.json'),
+      JSON.stringify({
+        status: 'stopped',
+        endpoint: null,
+        reason: 'operator stopped before publication',
+        timestamp: '2026-09-14T00:00:00.000Z',
+        evidence: null,
+      }),
+    );
+    writeFileSync(join(evidence, 'output', 'review.txt'), 'partial\n');
+    writeFileSync(
+      join(evidence, 'index.json'),
+      JSON.stringify({ files: ['conversation.json', 'output/review.txt'] }),
+    );
+    writeFileSync(
+      join(runDir, 'conversation-input', 'rubric.md'),
+      readFileSync(fixture.rubricPath),
+    );
+
+    const allocation = allocateInitialGrade(runDir);
+    const input = prepareConversationInput(runDir);
+    const rubric = parseRubric(readFileSync(fixture.rubricPath, 'utf8'));
+    const recipe = loadRecipe(fixture.recipePath);
+    const prepared: PreparedGrade = {
+      allocation,
+      input,
+      rubric,
+      recipe,
+      recipePath: fixture.recipePath,
+      recipeBytes: readFileSync(fixture.recipePath, 'utf8'),
+      implementations: [
+        {
+          check_id: 'check-001',
+          kind: 'executable',
+          path: fixture.checkerPath,
+          sha256: '0'.repeat(64),
+          source_revision: null,
+          runtime_version: 'bun-test',
+        },
+      ],
+      connections: { 'check-001': null },
+    };
+
+    freezeRequest(prepared);
+    expect(listGradeHistory(runDir, fixture.gradesRoot)).toEqual([
+      expect.objectContaining({
+        gradeDir: allocation.gradeDir,
+        grade: null,
+        state: 'incomplete',
       }),
     ]);
   } finally {

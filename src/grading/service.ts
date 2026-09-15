@@ -542,11 +542,7 @@ function stopCauseForExecution(
 function gradeRequiresStop(grade: GradeRecord): boolean {
   return (
     grade.status === 'cancelled' ||
-    grade.checks.some(
-      (check) =>
-        !check.cleanup_complete ||
-        check.error?.startsWith('retained evidence changed during ') === true,
-    )
+    grade.checks.some((check) => !check.cleanup_complete)
   );
 }
 
@@ -747,9 +743,11 @@ export async function runPreparedGrade(
       const skipped = executionError(
         check.id,
         failedPreflight?.error ??
+          globalStop?.error ??
           (runtime.signal.aborted
             ? 'grading was cancelled'
-            : 'grading stopped after an earlier checker failure'),
+            : (globalError ??
+              'grading stopped after an earlier checker failure')),
         failedPreflight !== undefined
           ? 'errored'
           : runtime.signal.aborted
@@ -1103,8 +1101,11 @@ export async function gradeRetainedRuns(args: {
       }
     }
 
-    // A controller-owned stop is shared across source grades, while each check
-    // still retains its own finite process result and not-started rows.
+    // A typed stop and its diagnostic are shared across source grades, while
+    // each check still retains its own finite process result and not-started
+    // rows. Only operator cancellation aborts the shared signal: typed
+    // provider/lifecycle stops must remain distinguishable from cancellation.
+    let globalStop: GlobalStop | undefined;
     for (const [index, item] of prepared.entries()) {
       const admission = admissions[index];
       if (item === null || admission === null || admission === undefined)
@@ -1112,9 +1113,18 @@ export async function gradeRetainedRuns(args: {
       const outcome = await runPreparedGrade(item.prepared, {
         ...runtimeFor(item),
         admission,
+        ...(globalStop === undefined ? {} : { globalStop }),
       });
       grades[index] = outcome.grade;
-      if (outcome.stopCause !== undefined || gradeRequiresStop(outcome.grade)) {
+      if (outcome.stopCause !== undefined) {
+        globalStop = {
+          cause: outcome.stopCause,
+          error:
+            outcome.grade.error ??
+            `grading stopped after ${outcome.stopCause} was observed`,
+        };
+        if (outcome.stopCause === 'cancelled') stop.controller.abort();
+      } else if (gradeRequiresStop(outcome.grade)) {
         stop.controller.abort();
       }
     }

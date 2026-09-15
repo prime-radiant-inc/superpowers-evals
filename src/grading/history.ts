@@ -125,10 +125,16 @@ function sourceMatches(
   request: Record<string, Json>,
   runPath: string,
   fact: SourceFact | null,
+  incomplete: boolean,
 ): boolean {
   const recordedPath = stringValue(request['source_path']);
   if (recordedPath === null) return false;
   if (canonical(recordedPath) === canonical(runPath)) {
+    // A frozen request can exist before the initial run publishes a terminal
+    // verdict, so no authenticated source fact may be derivable yet. Keep the
+    // exact-locator allocation visible as incomplete without treating it as a
+    // terminal source identity.
+    if (incomplete) return true;
     // Allocation placeholders and refused requests may carry no admitted
     // source object. Their exact source path is enough for discovery, while
     // terminal grades with source facts still require content authentication.
@@ -214,8 +220,8 @@ export function listGradeHistory(
       seenDirs.add(key);
       const request = jsonRecord(join(gradeDir, 'request.json'));
       if (request === null) continue;
-      if (!sourceMatches(request, selectedPath, fact)) continue;
       const grade = gradeFor(gradeDir, request);
+      if (!sourceMatches(request, selectedPath, fact, grade === null)) continue;
       entries.push({
         gradeDir: resolve(gradeDir),
         request,
