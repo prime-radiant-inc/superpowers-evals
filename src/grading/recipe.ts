@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
   type CriterionResult,
@@ -24,7 +24,22 @@ export function loadRecipe(path: string): Recipe {
     throw new Error(`cannot load grading recipe ${absolutePath}: ${reason}`);
   }
   try {
-    return RecipeSchema.parse(raw);
+    const recipe = RecipeSchema.parse(raw);
+    const recipeDirectory = dirname(absolutePath);
+    return RecipeSchema.parse({
+      ...recipe,
+      rubric:
+        recipe.rubric === 'retained'
+          ? recipe.rubric
+          : resolve(recipeDirectory, recipe.rubric),
+      checks: recipe.checks.map((check) => ({
+        ...check,
+        checker:
+          check.checker === 'gauntlet-assess'
+            ? check.checker
+            : resolve(recipeDirectory, check.checker),
+      })),
+    });
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`invalid grading recipe ${absolutePath}: ${reason}`);

@@ -462,9 +462,25 @@ export const PreparedGradeSchema = z
     recipePath: z.string().min(1).nullable(),
     recipeBytes: z.string(),
     implementations: z.array(CheckerImplementationSchema),
-    connections: z.record(z.string(), ConnectionSchema.nullable()),
+    connections: z.record(SafeIdSchema, ConnectionSchema.nullable()),
   })
-  .strict();
+  .strict()
+  .superRefine((prepared, ctx) => {
+    const checkIds = prepared.recipe.checks.map((check) => check.id);
+    const connectionIds = Object.keys(prepared.connections);
+    if (
+      connectionIds.length !== checkIds.length ||
+      checkIds.some((checkId) => !(checkId in prepared.connections)) ||
+      connectionIds.some((checkId) => !checkIds.includes(checkId))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['connections'],
+        message:
+          'prepared grade connections must match recipe check ids exactly',
+      });
+    }
+  });
 export type PreparedGrade = z.infer<typeof PreparedGradeSchema>;
 
 export type { CheckRecord, TokenUsage };

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Recipe, RecipeSchema } from '../src/contracts/grading.ts';
+import { envSnapshot } from '../src/env.ts';
 import {
   loadRecipe,
   parseRubric,
@@ -142,13 +143,13 @@ test('validateAssignments requires exact one-time coverage of every rubric crite
   ).not.toThrow();
 });
 
-test('loadRecipe parses strict YAML and preserves recipe-relative and absolute selectors', () => {
+test('loadRecipe resolves recipe-relative selectors and preserves sentinels and absolute selectors', () => {
   const fixture = createGradingFixture();
   try {
     const recipe = loadRecipe(fixture.recipePath);
     expect(recipe.schema_version).toBe(1);
-    expect(recipe.rubric).toBe('./rubric.md');
-    expect(recipe.checks[0]?.checker).toBe('./checkers/checker.mjs');
+    expect(recipe.rubric).toBe(join(fixture.root, 'rubric.md'));
+    expect(recipe.checks[0]?.checker).toBe(fixture.checkerPath);
 
     const absoluteRecipePath = join(fixture.root, 'absolute-recipe.yaml');
     const absoluteRubric = join(fixture.root, 'rubric.md');
@@ -170,9 +171,52 @@ test('loadRecipe parses strict YAML and preserves recipe-relative and absolute s
     expect(loadRecipe(absoluteRecipePath).checks[0]?.checker).toBe(
       absoluteChecker,
     );
+
+    const sentinelRecipePath = join(fixture.root, 'sentinel-recipe.yaml');
+    writeFileSync(
+      sentinelRecipePath,
+      [
+        'schema_version: 1',
+        'name: sentinel',
+        'rubric: retained',
+        'checks:',
+        '  - id: check-001',
+        '    checker: gauntlet-assess',
+        '    criteria: [criterion-001, criterion-002]',
+        '    timeout_seconds: 30',
+      ].join('\n'),
+    );
+    const sentinels = loadRecipe(sentinelRecipePath);
+    expect(sentinels.rubric).toBe('retained');
+    expect(sentinels.checks[0]?.checker).toBe('gauntlet-assess');
   } finally {
     fixture.cleanup();
   }
+});
+
+test('splitRubric mirrors donor truthiness for optional parent and stakeholder metadata', () => {
+  const rubric = parseRubric(
+    [
+      '---',
+      'id: story-001',
+      'title: Story',
+      'parent: ../historical-parent',
+      'stakeholder:',
+      '---',
+      '',
+      'Body',
+      '',
+      '## Acceptance Criteria',
+      '- Criterion',
+    ].join('\n'),
+  );
+  const split = splitRubric(rubric, ['criterion-001']);
+
+  expect(split).toContain('parent: ../historical-parent');
+  expect(split).not.toContain('stakeholder:');
+  expect(parseRubric(split).criteria).toEqual([
+    { criterion_id: 'criterion-001', text: 'Criterion' },
+  ]);
 });
 
 test('recipe schema rejects unknown versions, extra keys, unsafe ids, and invalid timeouts', () => {
@@ -224,6 +268,45 @@ test('the grading fixture creates a terminal legacy run and executable checker',
     expect(readFileSync(fixture.checkerPath, 'utf8')).toContain(
       'QUORUM_CHECK_INPUT',
     );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('the fixture checker emits normalized retained evidence references', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const inputPath = join(fixture.root, 'checker-input.json');
+    writeFileSync(
+      inputPath,
+      JSON.stringify({
+        invocation_id: 'invocation-001',
+        check_id: 'check-001',
+        criteria: [
+          { criterion_id: 'criterion-001', text: 'First' },
+          { criterion_id: 'criterion-002', text: 'Second' },
+        ],
+      }),
+    );
+    const child = Bun.spawn([fixture.checkerPath], {
+      env: { ...envSnapshot(), QUORUM_CHECK_INPUT: inputPath },
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(exitCode, stderr).toBe(0);
+    const result = JSON.parse(stdout) as {
+      criteria: Array<{ evidence: Array<{ path: string }> }>;
+    };
+    expect(result.criteria).toHaveLength(2);
+    expect(
+      result.criteria.map((criterion) => criterion.evidence[0]?.path),
+    ).toEqual(['output/review.txt', 'output/review.txt']);
   } finally {
     fixture.cleanup();
   }

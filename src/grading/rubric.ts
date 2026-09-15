@@ -33,9 +33,8 @@ function parseStoryCard(content: string): StoryCard {
   // Card IDs become part of a Gauntlet run directory, so retain the donor's
   // value only when it is a safe single path component.
   SafeIdSchema.parse(id);
-  if (frontmatter['parent'] !== undefined) {
-    SafeIdSchema.parse(frontmatter['parent']);
-  }
+  const parent = frontmatter['parent'];
+  const stakeholder = frontmatter['stakeholder'];
 
   return {
     id,
@@ -47,12 +46,8 @@ function parseStoryCard(content: string): StoryCard {
           .map((tag) => tag.trim())
           .filter(Boolean)
       : [],
-    ...(frontmatter['parent'] === undefined
-      ? {}
-      : { parent: frontmatter['parent'] }),
-    ...(frontmatter['stakeholder'] === undefined
-      ? {}
-      : { stakeholder: frontmatter['stakeholder'] }),
+    ...(parent ? { parent } : {}),
+    ...(stakeholder ? { stakeholder } : {}),
     description: bodyDescription(body),
     acceptanceCriteria: bodyCriteria(body),
   };

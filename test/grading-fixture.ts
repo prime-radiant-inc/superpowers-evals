@@ -92,7 +92,7 @@ export function createGradingFixture(): GradingFixture {
       'const inputPath = process.env.QUORUM_CHECK_INPUT;',
       'if (!inputPath) process.exit(2);',
       'const input = JSON.parse(await Bun.file(inputPath).text());',
-      'const evidence = { kind: "input", path: "coding-agent-workdir/review.txt" };',
+      'const evidence = { kind: "input", path: "output/review.txt" };',
       'const criteria = input.criteria.map((criterion) => ({',
       '  criterion_id: criterion.criterion_id,',
       '  verdict: "pass",',

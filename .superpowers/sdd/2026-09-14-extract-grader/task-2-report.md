@@ -49,10 +49,89 @@ Exited 0 with no whitespace errors.
 
 - Confirmed the donor parser behavior is reproduced locally without importing the donor checkout.
 - Confirmed full-rubric raw bytes remain available through `Rubric.raw`, while split rubrics are canonical serialized subsets checked by reparsing.
-- Confirmed relative containment is applied to evidence/artifact references only; recipe rubric/checker selectors remain recipe-relative or explicit absolute selectors for later resolution.
+- Confirmed relative containment is applied to evidence/artifact references only; `loadRecipe` resolves recipe-relative rubric/checker selectors while retaining explicit absolute selectors.
 - Confirmed `PreparedGrade` includes the required per-check `connections` map with nullable credential-free connections.
 - Confirmed no downstream grading service, subprocess, storage, CLI, appliance, or campaign integration was added.
 
 ## Concerns
 
-None for Task 2. Recipe selector resolution and runtime connection agreement remain downstream responsibilities as specified.
+None for Task 2. Runtime connection agreement remains a downstream responsibility as specified.
+
+## Fix round 1
+
+### Review findings addressed
+
+- `loadRecipe` now resolves relative rubric and checker selectors against the recipe directory, while preserving the `retained` rubric sentinel, the builtin `gauntlet-assess` checker sentinel, and explicit absolute selectors.
+- `PreparedGrade.connections` now requires exactly one nullable entry for every recipe check and uses safe check IDs as keys.
+- Optional rubric `parent` and `stakeholder` metadata now follow the donor parser's truthiness semantics. `parent` accepts Gauntlet-valid values such as `../historical-parent`; only the card ID is validated as a safe ID.
+- The fixture checker keeps its source review at `coding-agent-workdir/review.txt` and emits the normalized retained evidence reference `output/review.txt`.
+
+### TDD evidence
+
+Regression tests were added before the production fixes. The intentional RED run:
+
+`bun run test test/grading-contracts.test.ts test/grading-recipe.test.ts`
+
+exited 1 with 12 passing and 4 failing tests (69 assertions). The four failures covered the empty connections map, unresolved relative rubric selector, unsafe validation of the donor-compatible parent value, and the non-normalized fixture evidence path.
+
+The fix GREEN run:
+
+`bun run test test/grading-contracts.test.ts test/grading-recipe.test.ts`
+
+passed 16 tests, 0 failed, and 80 assertions.
+
+Covering tests:
+
+- `prepared grades freeze exactly one nullable connection entry per recipe check`
+- `loadRecipe resolves recipe-relative selectors and preserves sentinels and absolute selectors`
+- `splitRubric mirrors donor truthiness for optional parent and stakeholder metadata`
+- `the fixture checker emits normalized retained evidence references`
+
+Additional verification:
+
+`bun run typecheck` exited 0 (`tsc --noEmit`).
+
+`bunx biome check src/contracts/grading.ts src/grading/rubric.ts src/grading/recipe.ts test/grading-contracts.test.ts test/grading-recipe.test.ts test/grading-fixture.ts` exited 0 with all six files clean.
+
+`git diff --check` exited 0 with no whitespace errors.
+
+### Fix self-review
+
+- Selector normalization is applied only after the recipe file's absolute path is known and is revalidated through `RecipeSchema`.
+- Connection validation compares both key sets and cardinality; effective connection nullability is supplied by preparation/runtime resolution.
+- The donor parser's optional metadata semantics are preserved without widening any runtime path contract.
+- The Windows path observation from review is deferred separately per the task direction.
+
+## Fix round 2
+
+### Review finding addressed
+
+- Removed the `PreparedGradeSchema` inference that an absent `RecipeCheck.credential` requires a `null` connection. The schema still requires exact safe-keyed per-check coverage and nullable connection values, while preparation/runtime resolution remains authoritative for whether an effective connection is present. This preserves the internal initial default's non-null connection provenance without a credential-registry reference.
+
+### TDD evidence
+
+The regression was adjusted first so a credential-free recipe check may freeze a non-null effective connection while the existing `null` and exact-key coverage cases remain required. The intentional RED run:
+
+`bun run test test/grading-contracts.test.ts`
+
+exited 1 with 5 passing and 1 failing test (34 assertions). The failing assertion was the non-null connection case in `prepared grades freeze exactly one nullable connection entry per recipe check`.
+
+The fix GREEN run:
+
+`bun run test test/grading-contracts.test.ts`
+
+passed 6 tests, 0 failed, and 34 assertions.
+
+Additional verification:
+
+`bun run typecheck` exited 0 (`tsc --noEmit`).
+
+`bunx biome check src/contracts/grading.ts test/grading-contracts.test.ts` exited 0 with both files clean.
+
+`git diff --check` exited 0 with no whitespace errors.
+
+### Fix self-review
+
+- Exact key-set and safe-key validation remain unchanged.
+- Both `null` and non-null effective connections are accepted for a check without a registry credential reference.
+- No downstream connection resolver or runtime behavior was changed.

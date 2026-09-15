@@ -9,6 +9,7 @@ import {
   EvidenceRefSchema,
   type GradeRecord,
   GradeRecordSchema,
+  PreparedGradeSchema,
 } from '../src/contracts/grading.ts';
 import { gradeSummary, gradingExitCode } from '../src/grading/recipe.ts';
 
@@ -107,6 +108,56 @@ function grade(
     criteria,
     summary: gradeSummary(criteria),
     error: options.status === 'refused' ? 'source refused' : null,
+  };
+}
+
+function preparedGrade(connections: Record<string, unknown>): unknown {
+  return {
+    allocation: {
+      gradeId: 'grade-001',
+      gradeDir: '/tmp/grade-001',
+      sourcePath: '/tmp/fixture-run',
+    },
+    input: {
+      source: {
+        key: 'fixture-run',
+        path: '/tmp/fixture-run',
+        run_id: 'run-001',
+        mode: 'legacy',
+      },
+      root: '/tmp/evidence',
+      sha256: 'a'.repeat(64),
+      files: [],
+      completion: 'completed',
+      checks: [],
+      limitations: [],
+      provenance: {},
+    },
+    rubric: {
+      sha256: 'b'.repeat(64),
+      raw: 'retained rubric',
+      card_id: 'card-001',
+      title: 'Fixture rubric',
+      description: '',
+      criteria: [{ criterion_id: 'criterion-001', text: 'Review it' }],
+    },
+    recipe: {
+      schema_version: 1,
+      name: 'fixture-recipe',
+      rubric: 'retained',
+      checks: [
+        {
+          id: 'check-001',
+          checker: 'gauntlet-assess',
+          criteria: ['criterion-001'],
+          timeout_seconds: 30,
+        },
+      ],
+    },
+    recipePath: null,
+    recipeBytes: 'schema_version: 1\n',
+    implementations: [],
+    connections,
   };
 }
 
@@ -212,6 +263,28 @@ test('checker input and result schemas reject unknown versions and malformed opt
       criteria: [row],
     }),
   ).toThrow();
+});
+
+test('prepared grades freeze exactly one nullable connection entry per recipe check', () => {
+  expect(
+    PreparedGradeSchema.safeParse(preparedGrade({ 'check-001': null })).success,
+  ).toBe(true);
+  expect(PreparedGradeSchema.safeParse(preparedGrade({})).success).toBe(false);
+  expect(
+    PreparedGradeSchema.safeParse(
+      preparedGrade({ 'check-001': null, extra: null }),
+    ).success,
+  ).toBe(false);
+  expect(
+    PreparedGradeSchema.safeParse(preparedGrade({ 'check-002': null })).success,
+  ).toBe(false);
+  expect(
+    PreparedGradeSchema.safeParse(
+      preparedGrade({
+        'check-001': { model: 'fixture', api: 'openai-chat', endpoint: null },
+      }),
+    ).success,
+  ).toBe(true);
 });
 
 test('grade records round-trip and exit precedence keeps unavailable checks visible', () => {
