@@ -503,3 +503,110 @@ process.exit(1);
     fixture.cleanup();
   }
 });
+
+test('initial grade samples parent cancellation at the publication boundary', async () => {
+  const fixture = createGradingFixture();
+  const runDir = join(fixture.root, 'initial-cancel-run');
+  mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+  mkdirSync(join(runDir, 'evidence', 'output'), { recursive: true });
+  const rubricBytes = readFileSync(fixture.rubricPath, 'utf8');
+  writeFileSync(join(runDir, 'conversation-input', 'rubric.md'), rubricBytes);
+  writeFileSync(
+    join(runDir, 'evidence', 'output', 'review.txt'),
+    'Known defect identified\n',
+  );
+  writeFileSync(
+    join(runDir, 'evidence', 'index.json'),
+    JSON.stringify({ files: ['output/review.txt'] }),
+  );
+  const binary = writeProviderGauntlet(fixture);
+  const allocation = allocateInitialGrade(runDir);
+  const input = prepareConversationInput(runDir);
+  const rubric = parseRubric(rubricBytes);
+  const recipe = {
+    schema_version: 1 as const,
+    name: 'initial-publication-cancel',
+    rubric: join(runDir, 'conversation-input', 'rubric.md'),
+    checks: [
+      {
+        id: 'check-001',
+        checker: 'gauntlet-assess' as const,
+        criteria: ['criterion-001', 'criterion-002'],
+        timeout_seconds: 30,
+        config: {},
+      },
+    ],
+  };
+  const source = readFileSync(binary);
+  const prepared: PreparedGrade = {
+    allocation,
+    input,
+    rubric,
+    recipe,
+    recipePath: join(fixture.root, 'initial-publication-cancel.yaml'),
+    recipeBytes: 'initial publication cancel recipe\n',
+    implementations: [
+      {
+        check_id: 'check-001',
+        kind: 'gauntlet-assess',
+        path: binary,
+        sha256: hash(source),
+        source_revision: null,
+        runtime_version: 'bun-test',
+      },
+    ],
+    connections: {
+      'check-001': { model: 'offline', api: 'anthropic', endpoint: null },
+    },
+  };
+  const runId = 'fixture-review_20260915T000000Z_abcd';
+  const roleOutDir = `gauntlet-agent/results/${runId}`;
+  const outputDir = join(runDir, roleOutDir);
+  let role: ReturnType<RoleRecordStore['read']> = {
+    out_dir: roleOutDir,
+    model: 'agent=original-model',
+    started_at: null,
+    finished_at: null,
+    process_exit: null,
+    stop_cause: null,
+  };
+  const roleStore: RoleRecordStore = {
+    read: () => role,
+    write: (next) => {
+      role = next;
+    },
+  };
+  let stopRequested = false;
+  let stopScheduled = false;
+  const shouldStop = (): boolean => {
+    if (!stopScheduled && role.finished_at !== null) {
+      stopScheduled = true;
+      queueMicrotask(() => {
+        stopRequested = true;
+      });
+    }
+    return stopRequested;
+  };
+
+  try {
+    const outcome = await runPreparedGrade(prepared, {
+      gauntletBin: binary,
+      envForCheck: () => ({
+        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+        HOME: '/tmp',
+      }),
+      connectionForCheck: () => ({
+        model: 'offline',
+        api: 'anthropic',
+        endpoint: null,
+      }),
+      signal: new AbortController().signal,
+      initialGauntlet: { roleStore, outputDir, shouldStop },
+    });
+
+    expect(outcome.grade.status).toBe('cancelled');
+    expect(role.stop_cause).toBeNull();
+  } finally {
+    fixture.cleanup();
+  }
+});

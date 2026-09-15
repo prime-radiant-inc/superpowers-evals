@@ -81,6 +81,8 @@ if (process.argv[2] === 'assess-contract') {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });
     writeFileSync('probe-child.pid', String(child.pid));
   }
+  if (mode === 'slow-contract')
+    await new Promise((resolve) => setTimeout(resolve, 100));
   if (mode === 'old-contract') process.stdout.write(JSON.stringify({ schema_version: 0, structured_criteria: false }));
   else process.stdout.write(JSON.stringify({ schema_version: 1, structured_criteria: true }));
   process.exit(mode === 'bad-contract' ? 1 : 0);
@@ -92,6 +94,9 @@ const rubricPath = args[0];
 const runId = basename(out);
 const cardId = readFileSync(rubricPath, 'utf8').match(/^id:\\s*(.+)$/m)?.[1]?.trim() ?? '';
 mkdirSync(out, { recursive: true });
+const ownedDeadline = args[args.indexOf('--hard-deadline-at-ms') + 1];
+if (mode === 'slow-contract' && ownedDeadline !== undefined)
+  writeFileSync(join(out, 'owned-deadline-at-ms'), ownedDeadline);
 if (mode === 'provider-auth' || mode === 'provider-billing') {
   const provider = mode === 'provider-auth'
     ? { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }
@@ -468,6 +473,55 @@ test('initial compatibility preserves the original role output outside the check
   ]);
   expect(existsSync(join(originalOutputDir, 'result.json'))).toBe(true);
   expect(existsSync(join(checkDir, roleOutDir, 'result.json'))).toBe(false);
+});
+
+test('initial compatibility aligns the advertised deadline with owned hard deadline after delayed preparation', async () => {
+  const f = writeFixture();
+  const runId = 'retained-card_20260915T000000Z_abcd';
+  const roleOutDir = `gauntlet-agent/results/${runId}`;
+  const originalOutputDir = join(f.root, 'original-run', roleOutDir);
+  let role: ReturnType<RoleRecordStore['read']> = {
+    out_dir: roleOutDir,
+    model: 'agent=original-model',
+    started_at: null,
+    finished_at: null,
+    process_exit: null,
+    stop_cause: null,
+  };
+  const roleStore: RoleRecordStore = {
+    read: () => role,
+    write: (next) => {
+      role = next;
+    },
+  };
+  const input = f.input('initial-deadline');
+  const checkDir = join(f.checkDir, 'initial-deadline');
+  const execution = await runGauntletCheck({
+    binary: f.binary,
+    rubric: f.rubric,
+    context: {
+      input,
+      checkDir,
+      env: env('slow-contract'),
+      signal: new AbortController().signal,
+    },
+    roleStore,
+    outputDir: originalOutputDir,
+    initialAllocation: true,
+    deadlineMs: 7_000,
+    maxTime: '7s',
+  });
+
+  expect(execution.status).toBe('completed');
+  expect(
+    Number(
+      readFileSync(join(originalOutputDir, 'owned-deadline-at-ms'), 'utf8'),
+    ),
+  ).toBe(input.deadline_at_ms);
+  expect(
+    JSON.parse(readFileSync(join(checkDir, 'input.json'), 'utf8'))
+      .deadline_at_ms,
+  ).toBe(input.deadline_at_ms);
 });
 
 test('old contract refuses before assessment launch', async () => {

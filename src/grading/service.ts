@@ -931,6 +931,19 @@ export async function runPreparedGrade(
     }
   }
 
+  // The initial compatibility hook owns the normal runner's parent-stop
+  // observer. Sample it after all checker artifacts and accounting have been
+  // gathered, immediately before publishing the immutable grade, so a stop
+  // that arrives after role settlement cannot be lost in this boundary.
+  const initialParentStopped =
+    runtime.initialGauntlet !== undefined &&
+    frozen.recipe.checks.length === 1 &&
+    runtime.initialGauntlet.shouldStop?.() === true;
+  if (initialParentStopped) {
+    stopCause = stopCause ?? 'cancelled';
+    globalError = globalError ?? 'grading was cancelled';
+  }
+
   const criteria = frozen.rubric.criteria.map((criterion) => {
     const row = rowsById.get(criterion.criterion_id);
     if (row !== undefined) return row;
@@ -944,7 +957,7 @@ export async function runPreparedGrade(
     };
   });
   const status: GradeRecord['status'] =
-    runtime.signal.aborted || stopCause === 'cancelled'
+    runtime.signal.aborted || initialParentStopped || stopCause === 'cancelled'
       ? 'cancelled'
       : 'completed';
   const grade = gradeRecord({

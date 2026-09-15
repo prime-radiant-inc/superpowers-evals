@@ -1099,6 +1099,20 @@ export async function runGauntletCheck(args: {
         args.context.signal.aborted || args.shouldStop?.() === true,
       recordStore: store,
       outputDir: allocation.outputDir,
+      ...(args.initialAllocation === true
+        ? {
+            onOwnedStart: (deadlineAtMs: number) => {
+              // The owned process and CheckerInput must share one absolute
+              // deadline. Only the private initial hook may observe it here;
+              // retained checks keep their existing input-derived deadline.
+              args.context.input.deadline_at_ms = deadlineAtMs;
+              writePrivateJson(
+                join(checkDir, 'input.json'),
+                args.context.input,
+              );
+            },
+          }
+        : {}),
       onProcessResult: (result) => {
         observedProcess = result;
       },

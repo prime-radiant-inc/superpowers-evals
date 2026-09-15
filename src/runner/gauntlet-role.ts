@@ -32,6 +32,12 @@ export type RoleProcessArgs = {
   onSpawn?: (child: ChildProcess) => void;
   /** Receive the owned process outcome, including cleanup authority. */
   onProcessResult?: (result: OwnedProcessResult) => void;
+  /**
+   * Observe the exact owned hard deadline before launching an assessment
+   * child. This is a runtime-only lifecycle seam; it does not choose or
+   * renew the allowance.
+   */
+  onOwnedStart?: (deadlineAtMs: number) => void;
 };
 export type RoleRecordStore = {
   read(): GauntletRoleRecord;
@@ -135,6 +141,7 @@ async function runOwnedAssessment(
   const startedAtMs = Date.now();
   const startedAtMono = performance.now();
   const hardDeadlineAtMs = startedAtMs + a.deadlineMs;
+  a.onOwnedStart?.(hardDeadlineAtMs);
   const outputDir = a.outputDir ?? a.runDir;
   mkdirSync(outputDir, { recursive: true, mode: 0o700 });
   const controller = new AbortController();

@@ -44,7 +44,10 @@ import {
 } from '../contracts/verdict.ts';
 import { buildRunEconomics } from '../economics.ts';
 import { resolveGauntletLauncher } from '../grading/gauntlet.ts';
-import { readAssessmentAccounting } from '../grading/gauntlet-accounting.ts';
+import {
+  type AssessmentAccountingResult,
+  readAssessmentAccounting,
+} from '../grading/gauntlet-accounting.ts';
 import { prepareConversationInput } from '../grading/input.ts';
 import { parseRubric } from '../grading/recipe.ts';
 import { runPreparedGrade } from '../grading/service.ts';
@@ -82,6 +85,11 @@ export type PreparedConversation = {
   envBase: Readonly<Record<string, string | undefined>>;
   shouldStop: () => boolean;
   identity: RunIdentity;
+};
+
+type ConversationRunState = {
+  /** Accounting already reconciled by the shared assessment adapter. */
+  assessmentAccounting: AssessmentAccountingResult | null;
 };
 
 export function readConversationRecord(
@@ -330,7 +338,10 @@ function observedStartupEvidence(
   return null;
 }
 
-async function runConversation(a: PreparedConversation): Promise<FinalVerdict> {
+async function runConversation(
+  a: PreparedConversation,
+  state: ConversationRunState,
+): Promise<FinalVerdict> {
   const evidenceRoot = join(a.runDir, 'evidence');
   const role = (out_dir: string) => ({
     out_dir,
@@ -633,6 +644,8 @@ async function runConversation(a: PreparedConversation): Promise<FinalVerdict> {
       } finally {
         clearInterval(stopPoll);
       }
+      if (gradingOutcome !== null && gradingOutcome.gauntlet !== null)
+        state.assessmentAccounting = gradingOutcome.gauntlet.accounting;
       assessmentError = compatibilityAssessmentError(gradingOutcome);
     } catch (error) {
       assessmentError = error instanceof Error ? error.message : String(error);
@@ -711,7 +724,8 @@ async function runConversation(a: PreparedConversation): Promise<FinalVerdict> {
 export async function runPreparedConversation(
   a: PreparedConversation,
 ): Promise<FinalVerdict> {
-  let verdict = await runConversation(a);
+  const state: ConversationRunState = { assessmentAccounting: null };
+  let verdict = await runConversation(a, state);
   let economics: FinalVerdict['economics'] = null;
   let projectionDir: string | undefined;
   try {
@@ -719,13 +733,11 @@ export async function runPreparedConversation(
       JSON.parse(readFileSync(join(a.runDir, 'gauntlet-roles.json'), 'utf8')),
     );
     const out = join(a.runDir, roles.assessment.out_dir);
-    const accounting =
-      roles.assessment.started_at === null
-        ? null
-        : await (async () => {
-            projectionDir = mkdtempSync(join(a.runDir, '.assessment-pricing-'));
-            return readAssessmentAccounting(out, true, projectionDir);
-          })();
+    let accounting = state.assessmentAccounting;
+    if (accounting === null && roles.assessment.started_at !== null) {
+      projectionDir = mkdtempSync(join(a.runDir, '.assessment-pricing-'));
+      accounting = await readAssessmentAccounting(out, true, projectionDir);
+    }
     if (
       accounting !== null &&
       (accounting.reconciliation === null ||

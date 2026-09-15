@@ -1,5 +1,6 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import {
   chmodSync,
   cpSync,
@@ -177,7 +178,20 @@ test('an unreadable started assessment journal fails the normal accounting gate 
   const args = setup('unreadable-assessment-history');
   args.maxTime = '15s';
   writeFileSync(join(args.scenarioDir, 'oracle.cjs'), 'process.exit(0)');
-  const verdict = await runPreparedConversation(args);
+  const read = fs.readFileSync;
+  let accountingReads = 0;
+  const readSpy = spyOn(fs, 'readFileSync').mockImplementation(((
+    ...input: Parameters<typeof fs.readFileSync>
+  ) => {
+    if (String(input[0]).endsWith('/run.jsonl')) accountingReads += 1;
+    return read(...input);
+  }) as typeof fs.readFileSync);
+  let verdict: Awaited<ReturnType<typeof runPreparedConversation>>;
+  try {
+    verdict = await runPreparedConversation(args);
+  } finally {
+    readSpy.mockRestore();
+  }
   expect(verdict.final).toBe('indeterminate');
   expect(verdict.error).toEqual({
     stage: 'gauntlet',
@@ -186,6 +200,18 @@ test('an unreadable started assessment journal fails the normal accounting gate 
   expect(verdict.economics?.['gauntlet']).toMatchObject({
     roles: { assessment: { status: 'started', usage: null } },
   });
+  expect(accountingReads).toBe(1);
+  const gradeIds = readdirSync(join(args.runDir, 'grading'));
+  expect(gradeIds).toHaveLength(1);
+  const initialGrade = JSON.parse(
+    readFileSync(
+      join(args.runDir, 'grading', gradeIds[0]!, 'grade.json'),
+      'utf8',
+    ),
+  );
+  expect(initialGrade.criteria[0].evidence).toEqual([
+    { kind: 'input', path: 'output/pricing.js' },
+  ]);
 }, 30_000);
 
 for (const checkerPresent of [true, false])
