@@ -67,7 +67,7 @@ import { loadStateConfig } from '../appliance/config.ts';
 import { envSnapshot, getEnv } from '../env.ts';
 import type { Clock } from '../scheduler/clock.ts';
 import { clockNowMs } from './host-stats.ts';
-import { createDurableMarker } from './journal.ts';
+import { createDurableMarker, fsyncDir } from './journal.ts';
 import {
   assertHostClaimAuthority,
   type LiveSpendAuthority,
@@ -159,6 +159,16 @@ function readTokenAt(path: string): LockToken | null {
   } catch {
     return null;
   }
+}
+
+/** Address children through the directory descriptor captured at acquisition.
+ * Linux's proc fd and macOS's volfs identity path both survive a rename of
+ * the mutable lock pathname while the descriptor remains open. */
+function capturedDirectoryPath(fd: number): string {
+  const stats = fstatSync(fd, { bigint: true });
+  return process.platform === 'darwin'
+    ? `/.vol/${stats.dev}/${stats.ino}`
+    : `/proc/self/fd/${fd}`;
 }
 
 export const DEFAULT_HEARTBEAT_MS = 30_000;
@@ -372,7 +382,7 @@ function readQuarantine(
 }
 
 function writeQuarantine(
-  lockPath: string,
+  directoryPath: string,
   ownerFile: string,
   owner: LockToken,
   reason: string,
@@ -380,9 +390,18 @@ function writeQuarantine(
   label: string,
 ): void {
   const ownerName = basename(ownerFile);
-  const existing = readQuarantine(lockPath, owner, ownerName, label);
-  if (existing !== null) return;
-  const path = join(lockPath, QUARANTINE_FILE);
+  // `directoryPath` is anchored to the descriptor captured at acquisition.
+  // It may be a /.vol identity path on macOS or a /proc fd path on Linux;
+  // neither is re-resolved through the mutable lock pathname.
+  const existing = readQuarantine(directoryPath, owner, ownerName, label);
+  if (existing !== null) {
+    // A visible marker may have been published by an earlier attempt whose
+    // directory fsync failed. Re-sync before treating an existing marker as
+    // the durable owner-bound fence; readability alone is not proof.
+    fsyncDir(directoryPath);
+    return;
+  }
+  const path = join(directoryPath, QUARANTINE_FILE);
   const record: QuarantineRecord = {
     schema_version: 1,
     owner_file: ownerName,
@@ -394,14 +413,19 @@ function writeQuarantine(
   try {
     createDurableMarker(path, `${JSON.stringify(record)}\n`);
   } catch (error: unknown) {
-    // An identical complete marker is an idempotent success. Any other
-    // failure remains explicit, and the owner keeps the ordinary heartbeat so
-    // the caller can report the unresolved cleanup rather than claiming a
-    // fence it did not durably publish.
-    const marker = readQuarantine(lockPath, owner, ownerName, label);
+    // Only the exclusive final-name race is an idempotent success. A
+    // JournalError after the link (for example, directory fsync failure)
+    // proves that readability is insufficient to claim a durable fence; it
+    // remains explicit and the owner keeps the ordinary heartbeat retryable.
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    const marker = readQuarantine(directoryPath, owner, ownerName, label);
     if (marker === null) throw error;
+    // EEXIST means another writer supplied the final record, but it does not
+    // prove that writer made the directory entry durable. Take that proof
+    // before this handle stops heartbeating on the marker.
+    fsyncDir(directoryPath);
   }
-  const marker = readQuarantine(lockPath, owner, ownerName, label);
+  const marker = readQuarantine(directoryPath, owner, ownerName, label);
   if (marker === null) {
     throw new LockError(
       `${label}: cleanup quarantine did not remain published at ${path}`,
@@ -705,6 +729,7 @@ export function acquireLease(args: AcquireLeaseArgs): LeaseHandle {
             args.label,
             args.scheduler ?? realHeartbeatScheduler,
             heartbeatMs,
+            directoryFd,
             tokenFd,
             closeDescriptors,
           );
@@ -893,6 +918,7 @@ function makeHandle(
   label: string,
   scheduler: HeartbeatScheduler,
   heartbeatMs: number,
+  directoryFd: number,
   tokenFd: number,
   closeDescriptors: () => void,
 ): LeaseHandle {
@@ -904,6 +930,7 @@ function makeHandle(
     closeDescriptors();
     identitiesClosed = true;
   };
+  const capturedPath = capturedDirectoryPath(directoryFd);
   let current = initialToken;
   let cancelHeartbeat: () => void = () => {};
   // Ownership became unprovable: stop heartbeating (cancel the driver so the
@@ -1074,7 +1101,7 @@ function makeHandle(
       // a replacement that appeared during the filesystem operation.
       handle.heartbeat();
       writeQuarantine(
-        lockPath,
+        capturedPath,
         ownerFile,
         current,
         reason,
@@ -1082,8 +1109,32 @@ function makeHandle(
         label,
       );
       const after = releaseInspection(lockPath, acquired);
-      const token = readTokenAt(ownerFile);
-      if (after !== 'ours' || token === null || !tokenEquals(token, current)) {
+      let capturedStillOurs = false;
+      try {
+        const directory = fstatSync(directoryFd);
+        const tokenStats = fstatSync(tokenFd);
+        const tokenBytes = Buffer.alloc(256);
+        const bytesRead = readSync(
+          tokenFd,
+          tokenBytes,
+          0,
+          tokenBytes.length,
+          0,
+        );
+        const token = parseLockToken(tokenBytes.toString('utf8', 0, bytesRead));
+        capturedStillOurs =
+          directory.isDirectory() &&
+          directory.dev === acquired.dev &&
+          directory.ino === acquired.ino &&
+          tokenStats.isFile() &&
+          tokenStats.dev === ownerStats.dev &&
+          tokenStats.ino === ownerStats.ino &&
+          token !== null &&
+          tokenEquals(token, current);
+      } catch {
+        capturedStillOurs = false;
+      }
+      if (after !== 'ours' || !capturedStillOurs) {
         throw new LockError(
           `${label}: cleanup quarantine could not prove ownership after publication — refusing to fence a replacement lease`,
         );

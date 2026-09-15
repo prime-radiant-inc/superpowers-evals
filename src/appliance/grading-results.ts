@@ -366,10 +366,11 @@ export function readGradingCheckerFacts(args: {
     }
     observed = facts;
   }
-  if (observed === null) {
-    throw new Error('grading outputs contain no executed checker identity');
-  }
-  return observed;
+  // A container can refuse every dispatched source before any checker is
+  // executed. That is still a complete, readable grading outcome; provenance
+  // records an empty observed-checker set rather than fabricating a selector
+  // identity.
+  return observed ?? [];
 }
 
 /**
@@ -458,10 +459,11 @@ export function inspectGradingCoverage(args: {
       error ??= `grade artifact for refused source is not a refusal: ${record.source_path}`;
       continue;
     }
-    if (expected.status === 'container' && record.status === 'refused') {
-      error ??= `grade artifact for dispatched source is a refusal: ${record.source_path}`;
-      continue;
-    }
+    // Host preparation and inner grading are separate refusal boundaries. A
+    // dispatched source may still publish a terminal refusal from the
+    // ordinary container service (for example, a mirror/freeze failure), and
+    // that identity-bound refusal is a complete result with aggregate exit 2.
+    // Only a completed grade for a host-refused source is contradictory.
     if (seenSources.has(record.source_path)) {
       error ??= `grading outputs contain duplicate source identity: ${record.source_path}`;
       continue;

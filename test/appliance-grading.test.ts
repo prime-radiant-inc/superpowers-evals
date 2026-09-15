@@ -30,7 +30,11 @@ import {
 } from '../src/appliance/grading-results.ts';
 import { createJob, readJob, updateJob } from '../src/appliance/jobs.ts';
 import { cancelJob } from '../src/appliance/process.ts';
-import { showPayload, statusPayload } from '../src/appliance/summary.ts';
+import {
+  costsPayload,
+  showPayload,
+  statusPayload,
+} from '../src/appliance/summary.ts';
 import type { LoadedApplianceStateConfig } from '../src/appliance/types.ts';
 import { GradeRecordSchema, type Recipe } from '../src/contracts/grading.ts';
 
@@ -295,6 +299,160 @@ test('grading cancellation does not settle from a refusal while a valid source i
   );
   expect(cancelled.status).toBe('lost');
   expect(cancelled.result.summary).toContain('terminal artifact');
+});
+
+test('container-side refusal is terminal for state-only readers and cancellation', async () => {
+  const cfg = loaded();
+  const request = requestFor(cfg);
+  const job = await submitGradingJob({
+    loaded: cfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(cfg),
+  });
+  const source = '/run/quorum/grading-input/source-0/run-a';
+  const gradeDir = join(request.grades_root, 'container-refused');
+  mkdirSync(gradeDir, { recursive: true });
+  writeFileSync(
+    join(gradeDir, 'grade.json'),
+    `${JSON.stringify(refusedGrade(basename(gradeDir), source))}\n`,
+  );
+  updateJob(cfg, job.job_id, (current) => ({
+    ...current,
+    status: 'running',
+    process: {
+      host_pid: process.pid,
+      host_pgid: 456,
+      container_pid: null,
+      container_pgid: null,
+    },
+    result: { exit_code: 2, summary: 'container-side refusal' },
+    artifacts: { ...current.artifacts, grade_dirs: [gradeDir] },
+    grading_dispatch: {
+      requested_run_paths: [...request.run_paths],
+      container_run_paths: [source],
+      refused_run_paths: [],
+      grade_dirs: [gradeDir],
+    },
+  }));
+
+  const coverage = inspectGradingCoverage({
+    root: request.grades_root,
+    request,
+    dispatch: readJob(cfg, job.job_id).grading_dispatch,
+    gradeDirs: [gradeDir],
+  });
+  expect(coverage.complete).toBe(true);
+  expect(coverage.records).toHaveLength(1);
+  expect(coverage.records[0]?.status).toBe('refused');
+  expect(statusPayload(cfg, job.job_id)).toMatchObject({
+    status: 'done',
+    summary: { refused: 1 },
+  });
+  expect(showPayload(cfg, job.job_id, true)).toMatchObject({
+    status: 'done',
+    grades: [{ status: 'refused' }],
+  });
+  expect(costsPayload(cfg, job.job_id, true)).toMatchObject({
+    status: 'done',
+    exit_code: 2,
+    grades: [{ status: 'refused' }],
+  });
+
+  const cancelled = await cancelJob(
+    cfg,
+    job.job_id,
+    { run: () => ({ status: 0, stdout: '', stderr: '' }) },
+    { graceMs: 0, pollIntervalMs: 1, processKill: () => {} },
+  );
+  expect(cancelled.status).toBe('done');
+  expect(cancelled.result.exit_code).toBe(2);
+});
+
+test('mixed host and container refusals remain terminal and readable', async () => {
+  const cfg = loaded();
+  const request = mixedRequest(cfg);
+  const job = await submitGradingJob({
+    loaded: cfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(cfg),
+  });
+  const hostGradeDir = join(request.grades_root, 'host-refused');
+  const containerGradeDir = join(request.grades_root, 'container-refused');
+  mkdirSync(hostGradeDir, { recursive: true });
+  mkdirSync(containerGradeDir, { recursive: true });
+  writeFileSync(
+    join(hostGradeDir, 'grade.json'),
+    `${JSON.stringify(
+      refusedGrade(basename(hostGradeDir), request.run_paths[0] ?? ''),
+    )}\n`,
+  );
+  const containerSource = '/run/quorum/grading-input/source-1/run-b';
+  writeFileSync(
+    join(containerGradeDir, 'grade.json'),
+    `${JSON.stringify(refusedGrade(basename(containerGradeDir), containerSource))}\n`,
+  );
+  updateJob(cfg, job.job_id, (current) => ({
+    ...current,
+    status: 'running',
+    artifacts: {
+      ...current.artifacts,
+      grade_dirs: [hostGradeDir, containerGradeDir],
+    },
+    grading_dispatch: {
+      requested_run_paths: [...request.run_paths],
+      container_run_paths: [containerSource],
+      refused_run_paths: [request.run_paths[0] ?? ''],
+      grade_dirs: [hostGradeDir, containerGradeDir],
+    },
+  }));
+
+  expect(statusPayload(cfg, job.job_id)).toMatchObject({
+    status: 'done',
+    summary: { refused: 2 },
+  });
+  expect(showPayload(cfg, job.job_id, true)).toMatchObject({
+    status: 'done',
+    grades: [{ status: 'refused' }, { status: 'refused' }],
+  });
+});
+
+test('all container refusals do not require fabricated checker facts', () => {
+  const cfg = loaded();
+  const root = join(cfg.config.root, 'all-refused-grades');
+  const gradeDir = join(root, 'container-refused');
+  mkdirSync(gradeDir, { recursive: true });
+  writeFileSync(
+    join(gradeDir, 'grade.json'),
+    `${JSON.stringify(
+      refusedGrade(
+        basename(gradeDir),
+        '/run/quorum/grading-input/source-0/run-a',
+      ),
+    )}\n`,
+  );
+  expect(
+    readGradingCheckerFacts({
+      root,
+      gradeDirs: [gradeDir],
+      recipe: {
+        schema_version: 1,
+        name: 'all-refused',
+        rubric: 'retained',
+        checks: [
+          {
+            id: 'check-a',
+            checker: './check-a',
+            criteria: ['criterion-a'],
+            timeout_seconds: 1,
+          },
+        ],
+      },
+      evalsSha: 'b'.repeat(40),
+      gauntletSha: 'c'.repeat(40),
+    }),
+  ).toEqual([]);
 });
 
 test('grading readers reject a symlinked grade directory and mismatched grade identity', async () => {
@@ -1272,6 +1430,7 @@ test('runGradingJob retains a mixed refusal and valid grade with distinct checke
   let credentialsRoot = '';
   let execCount = 0;
   let failInnerGrade = false;
+  let refuseInnerGrade = false;
   const stagedCredentials: Record<string, string> = {};
   const calls: { command: string; args: readonly string[] }[] = [];
   const baseRunner = preflightRunner(workerCfg, calls);
@@ -1395,6 +1554,20 @@ test('runGradingJob retains a mixed refusal and valid grade with distinct checke
           const gradeId = `mixed-grade-${execCount++}`;
           const gradeDir = join(outputRoot, gradeId);
           mkdirSync(gradeDir, { recursive: true });
+          if (refuseInnerGrade) {
+            const grade = GradeRecordSchema.parse(
+              refusedGrade(gradeId, source),
+            );
+            writeFileSync(
+              join(gradeDir, 'grade.json'),
+              `${JSON.stringify(grade)}\n`,
+            );
+            return {
+              status: 0,
+              stdout: '__QUORUM_GRADING_PID=23\n',
+              stderr: '',
+            };
+          }
           const criteria = [
             {
               criterion_id: 'criterion-001',
@@ -1537,6 +1710,44 @@ test('runGradingJob retains a mixed refusal and valid grade with distinct checke
   expect(failed.grading_dispatch?.container_run_paths).toHaveLength(1);
   expect(failed.artifacts.grade_dirs).toHaveLength(1);
   expect(failed.container).toMatchObject({ id: containerId });
+
+  const allContainerRequest: ApplianceGradeRequest = {
+    ...request,
+    run_paths: [validPath],
+  };
+  const allRefused = await submitGradingJob({
+    loaded: workerCfg,
+    request: allContainerRequest,
+    requester: { agent: null },
+    runner: preflightRunner(workerCfg),
+  });
+  failInnerGrade = false;
+  refuseInnerGrade = true;
+  await runGradingJob(workerCfg, allRefused.job_id, runner);
+  const allRefusedFinished = readJob(workerCfg, allRefused.job_id);
+  expect(allRefusedFinished.status).toBe('done');
+  expect(allRefusedFinished.result.exit_code).toBe(2);
+  expect(allRefusedFinished.grading_dispatch?.refused_run_paths).toEqual([]);
+  expect(allRefusedFinished.grading_dispatch?.container_run_paths).toHaveLength(
+    1,
+  );
+  const [allRefusedGradeDir] = allRefusedFinished.artifacts.grade_dirs ?? [];
+  if (allRefusedGradeDir === undefined) {
+    throw new Error('all-container refusal did not publish a grade directory');
+  }
+  expect(
+    GradeRecordSchema.parse(
+      JSON.parse(readFileSync(join(allRefusedGradeDir, 'grade.json'), 'utf8')),
+    ).status,
+  ).toBe('refused');
+  expect(statusPayload(workerCfg, allRefused.job_id)).toMatchObject({
+    status: 'done',
+    summary: { refused: 1 },
+  });
+  expect(showPayload(workerCfg, allRefused.job_id, true)).toMatchObject({
+    status: 'done',
+    grades: [{ status: 'refused' }],
+  });
 });
 
 function updateJobForCancellation(

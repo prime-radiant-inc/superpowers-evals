@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -19,6 +20,7 @@ import {
   PreflightError,
   preflightResourceFloors,
 } from '../src/campaign/host-stats.ts';
+import { journalFsOps } from '../src/campaign/journal.ts';
 import {
   acquireLease,
   acquireLiveSpendLock,
@@ -1245,4 +1247,141 @@ test('quarantine refuses a replaced lease identity without marking the successor
   expect(existsSync(join(lockPath, '.quarantine.json'))).toBe(false);
   rmSync(lockPath, { recursive: true, force: true });
   rmSync(replacement, { recursive: true, force: true });
+});
+
+test('quarantine publishes through the captured lease directory, never a replacement', () => {
+  const lockPath = tmpLockPath();
+  const clock = new FakeClock(10);
+  const identity = new FakeIdentity();
+  identity.set(process.pid, 'alive', BIRTH);
+  const owner = acquireLiveSpendLock({
+    lockPath,
+    clock,
+    identity,
+    scheduler: { every: () => () => {} },
+  });
+  const displaced = `${lockPath}.displaced`;
+  const originalNow = clock.now.bind(clock);
+  let armed = false;
+  let reads = 0;
+  clock.now = () => {
+    if (armed && ++reads === 2) {
+      renameSync(lockPath, displaced);
+      mkdirSync(lockPath);
+      writeFileSync(
+        join(lockPath, 'owner-11111111-1111-4111-8111-111111111111'),
+        formatLockToken({
+          pid: HOLDER_PID,
+          birth_ts_ms: BIRTH,
+          last_heartbeat_ts_ms: 10_000,
+        }),
+      );
+    }
+    return originalNow();
+  };
+  armed = true;
+  expect(() => owner.quarantine('unsettled container')).toThrow();
+  expect(existsSync(join(lockPath, '.quarantine.json'))).toBe(false);
+  expect(existsSync(join(displaced, '.quarantine.json'))).toBe(true);
+  owner.release();
+  rmSync(lockPath, { recursive: true, force: true });
+  rmSync(displaced, { recursive: true, force: true });
+});
+
+test('quarantine preserves a directory-fsync failure and keeps the lease retryable', () => {
+  const lockPath = tmpLockPath();
+  const clock = new FakeClock(10);
+  const identity = new FakeIdentity();
+  identity.set(process.pid, 'alive', BIRTH);
+  let heartbeatCancelled = false;
+  const owner = acquireLiveSpendLock({
+    lockPath,
+    clock,
+    identity,
+    scheduler: {
+      every: () => () => {
+        heartbeatCancelled = true;
+      },
+    },
+  });
+  const originalFsync = journalFsOps.fsync;
+  let failDirectoryFsync = true;
+  journalFsOps.fsync = (fd) => {
+    if (failDirectoryFsync && fstatSync(fd).isDirectory()) {
+      failDirectoryFsync = false;
+      throw Object.assign(new Error('injected directory fsync EIO'), {
+        code: 'EIO',
+      });
+    }
+    originalFsync(fd);
+  };
+  try {
+    expect(() => owner.quarantine('unsettled container')).toThrow(
+      /fsync|durable marker/i,
+    );
+  } finally {
+    journalFsOps.fsync = originalFsync;
+  }
+  expect(heartbeatCancelled).toBe(false);
+  expect(existsSync(join(lockPath, '.quarantine.json'))).toBe(true);
+  expect(() => owner.quarantine('retry after directory fsync')).not.toThrow();
+  expect(heartbeatCancelled).toBe(true);
+  owner.release();
+  rmSync(lockPath, { recursive: true, force: true });
+});
+
+test('quarantine does not bless an EEXIST marker until its directory is synced', () => {
+  const lockPath = tmpLockPath();
+  const clock = new FakeClock(10);
+  const identity = new FakeIdentity();
+  identity.set(process.pid, 'alive', BIRTH);
+  let heartbeatCancelled = false;
+  const owner = acquireLiveSpendLock({
+    lockPath,
+    clock,
+    identity,
+    scheduler: {
+      every: () => () => {
+        heartbeatCancelled = true;
+      },
+    },
+  });
+  const originalLink = journalFsOps.link;
+  const originalFsync = journalFsOps.fsync;
+  let failDirectoryFsync = true;
+  let linkReached = false;
+  let publishedPath = '';
+  journalFsOps.link = (stage, path) => {
+    linkReached = true;
+    publishedPath = path;
+    originalLink(stage, path);
+    throw Object.assign(new Error('injected marker EEXIST'), {
+      code: 'EEXIST',
+    });
+  };
+  journalFsOps.fsync = (fd) => {
+    if (failDirectoryFsync && fstatSync(fd).isDirectory()) {
+      failDirectoryFsync = false;
+      throw Object.assign(new Error('injected directory fsync EIO'), {
+        code: 'EIO',
+      });
+    }
+    originalFsync(fd);
+  };
+  try {
+    expect(() => owner.quarantine('unsettled container')).toThrow(
+      /fsync|durable marker/i,
+    );
+  } finally {
+    journalFsOps.link = originalLink;
+    journalFsOps.fsync = originalFsync;
+  }
+  expect(linkReached).toBe(true);
+  expect(heartbeatCancelled).toBe(false);
+  expect(publishedPath).toContain('.quarantine.json');
+  expect(existsSync(join(lockPath, '.quarantine.json'))).toBe(true);
+  expect(() => owner.quarantine('retry after EEXIST sync')).not.toThrow();
+  expect(heartbeatCancelled).toBe(true);
+  owner.release();
+  rmSync(lockPath, { recursive: true, force: true });
 });
