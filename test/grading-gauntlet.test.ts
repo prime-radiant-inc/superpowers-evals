@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { CheckerInput } from '../src/contracts/grading.ts';
 import { inventoryLogicalEvidence } from '../src/grading/files.ts';
 import {
@@ -186,6 +187,95 @@ function env(mode: string): Record<string, string> {
     HOME: '/tmp',
     FAKE_MODE: mode,
     ANTHROPIC_API_KEY: 'probe-must-not-see-this',
+  };
+}
+
+function runProbeFault(
+  fixture: ReturnType<typeof writeFixture>,
+  mode: 'diagnostic' | 'scratch',
+): { status: string; cleanupComplete: boolean; error: string | null } {
+  const payload = {
+    binary: fixture.binary,
+    checkDir: join(fixture.checkDir, `fault-${mode}`),
+    evidenceRoot: fixture.evidenceRoot,
+    env: env('fail'),
+    rubric: fixture.rubric,
+  };
+  const source = `
+import { mock } from 'bun:test';
+import * as fs from 'node:fs';
+
+const mode = ${JSON.stringify(mode)};
+const fixture = ${JSON.stringify(payload)};
+const realFs = { ...fs };
+mock.module('./src/grading/process.ts', () => ({
+  runOwnedProcess: async (args) => {
+    if (mode === 'scratch') {
+      realFs.writeFileSync(
+        args.stdoutPath,
+        JSON.stringify({ schema_version: 1, structured_criteria: true }),
+      );
+      realFs.writeFileSync(args.stderrPath, '');
+    }
+    return {
+      code: 0,
+      signal: null,
+      stop: null,
+      cleanup_complete: false,
+    };
+  },
+}));
+if (mode === 'scratch') {
+  mock.module('node:fs', () => ({
+    ...realFs,
+    rmSync(path, options) {
+      if (String(path).includes('quorum-assessment-contract-'))
+        throw new Error('injected scratch cleanup failure');
+      return realFs.rmSync(path, options);
+    },
+  }));
+}
+const { runGauntletCheck } = await import('./src/grading/gauntlet.ts');
+const { inventoryLogicalEvidence } = await import('./src/grading/files.ts');
+const { parseRubric } = await import('./src/grading/rubric.ts');
+const rubric = parseRubric(fixture.rubric.raw);
+const execution = await runGauntletCheck({
+  binary: fixture.binary,
+  rubric,
+  context: {
+    input: {
+      schema_version: 1,
+      invocation_id: 'fault-' + mode,
+      check_id: 'check-001',
+      evidence_root: fixture.evidenceRoot,
+      inventory: inventoryLogicalEvidence(fixture.evidenceRoot),
+      rubric_sha256: rubric.sha256,
+      criteria: rubric.criteria,
+      config: {},
+      connection: { model: 'offline', api: 'anthropic', endpoint: null },
+      deadline_at_ms: Date.now() + 7_000,
+    },
+    checkDir: fixture.checkDir,
+    env: fixture.env,
+    signal: new AbortController().signal,
+  },
+});
+process.stdout.write(JSON.stringify({
+  status: execution.status,
+  cleanupComplete: execution.cleanup_complete,
+  error: execution.error,
+}));
+`;
+  const child = spawnSync(process.execPath, ['--eval', source], {
+    cwd: resolve(import.meta.dir, '..'),
+    encoding: 'utf8',
+  });
+  if (child.status !== 0)
+    throw new Error(`probe fault child failed: ${child.stderr}`);
+  return JSON.parse(child.stdout) as {
+    status: string;
+    cleanupComplete: boolean;
+    error: string | null;
   };
 }
 
@@ -409,6 +499,20 @@ test('owned contract probing settles a descendant that retains the probe descrip
     }
   }
 });
+
+for (const mode of ['diagnostic', 'scratch'] as const)
+  test(`preserves owned probe cleanup failure through ${mode} failure`, () => {
+    const f = writeFixture();
+    const result = runProbeFault(f, mode);
+    expect(result.status).toBe('errored');
+    expect(result.cleanupComplete).toBe(false);
+    expect(result.error).toContain('cleanup');
+    expect(result.error).toContain(
+      mode === 'diagnostic'
+        ? 'diagnostics unavailable'
+        : 'probe scratch cleanup failed',
+    );
+  });
 
 for (const mode of ['malformed', 'timeout', 'incomplete-usage'] as const)
   test(`${mode} preserves an operational disposition and raw producer output`, async () => {

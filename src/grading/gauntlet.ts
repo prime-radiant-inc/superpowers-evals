@@ -170,6 +170,18 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function cleanupCompleteFact(error: unknown): boolean | undefined {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'cleanup_complete' in error &&
+    typeof error.cleanup_complete === 'boolean'
+  ) {
+    return error.cleanup_complete;
+  }
+  return undefined;
+}
+
 function providerFreeEnvironment(
   env: Readonly<Record<string, string>>,
 ): Record<string, string> {
@@ -253,6 +265,8 @@ export async function requireAssessmentContract(
   let result: OwnedProcessResult;
   let stdout = '';
   let stderr = '';
+  let operationError: unknown;
+  let operationFailed = false;
   try {
     result = await runOwnedProcess({
       executable: launcher,
@@ -264,14 +278,23 @@ export async function requireAssessmentContract(
       deadlineAtMs: Date.now() + 5_000,
       signal: new AbortController().signal,
     });
-    stdout = readFileSync(stdoutPath, 'utf8');
-    stderr = readFileSync(stderrPath, 'utf8');
+
+    let diagnosticsError: unknown;
+    let diagnosticsFailed = false;
+    try {
+      stdout = readFileSync(stdoutPath, 'utf8');
+      stderr = readFileSync(stderrPath, 'utf8');
+    } catch (error: unknown) {
+      diagnosticsFailed = true;
+      diagnosticsError = error;
+    }
     if (!result.cleanup_complete) {
       throw new AssessmentContractProbeError(
-        'Gauntlet assessment contract probe cleanup did not complete',
+        `Gauntlet assessment contract probe cleanup did not complete${diagnosticsFailed ? `; diagnostics unavailable: ${message(diagnosticsError)}` : ''}`,
         false,
       );
     }
+    if (diagnosticsFailed) throw diagnosticsError;
     if (result.stop !== null) {
       throw new AssessmentContractProbeError(
         `Gauntlet assessment contract probe ${result.stop}`,
@@ -298,11 +321,31 @@ export async function requireAssessmentContract(
         `Gauntlet assessment contract is unsupported: ${message(error)}`,
       );
     }
-  } finally {
+  } catch (error: unknown) {
+    operationFailed = true;
+    operationError = error;
+  }
+
+  let scratchError: unknown;
+  let scratchFailed = false;
+  try {
     // Diagnostics are only a bounded probe transport; producer evidence starts
     // at the later assess invocation and remains under its allocated output.
     rmSync(scratch, { recursive: true, force: true });
+  } catch (error: unknown) {
+    scratchFailed = true;
+    scratchError = error;
   }
+  if (operationFailed) {
+    if (scratchFailed && cleanupCompleteFact(operationError) === false) {
+      throw new AssessmentContractProbeError(
+        `${message(operationError)}; probe scratch cleanup failed: ${message(scratchError)}`,
+        false,
+      );
+    }
+    throw operationError;
+  }
+  if (scratchFailed) throw scratchError;
 }
 
 function verifyImplementation(
@@ -721,13 +764,7 @@ export async function runGauntletCheck(args: {
   try {
     await requireAssessmentContract(launcher, args.context.env, checkDir);
   } catch (error: unknown) {
-    const cleanupComplete =
-      typeof error === 'object' &&
-      error !== null &&
-      'cleanup_complete' in error &&
-      typeof error.cleanup_complete === 'boolean'
-        ? error.cleanup_complete
-        : true;
+    const cleanupComplete = cleanupCompleteFact(error) ?? true;
     return execution(
       checkId,
       currentRole(store, initialRole),
