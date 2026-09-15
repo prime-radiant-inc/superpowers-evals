@@ -1174,3 +1174,75 @@ test('RB-2: a stray token that cannot be removed from a replacement directory su
   // The stray is still there — reported, not silently abandoned.
   expect(readFileSync(strayPath, 'utf8')).toBe('foreign stray');
 });
+
+test('owner-bound quarantine refuses a stale dead shared lease across namespaces', () => {
+  const lockPath = tmpLockPath();
+  const clock = new FakeClock(10);
+  const ownerIdentity = new FakeIdentity();
+  ownerIdentity.set(process.pid, 'alive', BIRTH);
+  const owner = acquireLiveSpendLock({
+    lockPath,
+    clock,
+    identity: ownerIdentity,
+    scheduler: { every: () => () => {} },
+  });
+  const quarantine = (
+    owner as unknown as { quarantine?: (reason: string) => void }
+  ).quarantine;
+  expect(quarantine).toBeFunction();
+  quarantine?.('captured grading container removal unresolved');
+
+  // A second appliance namespace observes the original worker as dead after
+  // the normal stale interval. The durable marker must still refuse it.
+  clock.advance((DEFAULT_HEARTBEAT_MS * 6) / 1000);
+  const contenderIdentity: ProcessIdentityProbe = {
+    exists: () => 'esrch',
+    startTimeMs: () => BIRTH,
+  };
+  expect(() =>
+    acquireLiveSpendLock({
+      lockPath,
+      clock,
+      identity: contenderIdentity,
+      scheduler: { every: () => () => {} },
+    }),
+  ).toThrow(/quarantin/i);
+
+  expect(existsSync(lockPath)).toBe(true);
+  // A quarantined handle cannot accidentally release the shared fence.
+  owner.release();
+  expect(existsSync(lockPath)).toBe(true);
+});
+
+test('quarantine refuses a replaced lease identity without marking the successor', () => {
+  const lockPath = tmpLockPath();
+  const clock = new FakeClock(10);
+  const identity = new FakeIdentity();
+  identity.set(process.pid, 'alive', BIRTH);
+  const owner = acquireLiveSpendLock({
+    lockPath,
+    clock,
+    identity,
+    scheduler: { every: () => () => {} },
+  });
+  const replacement = `${lockPath}.replacement`;
+  renameSync(lockPath, replacement);
+  mkdirSync(lockPath);
+  writeFileSync(
+    join(lockPath, 'owner-11111111-1111-4111-8111-111111111111'),
+    formatLockToken({
+      pid: HOLDER_PID,
+      birth_ts_ms: BIRTH,
+      last_heartbeat_ts_ms: 10_000,
+    }),
+  );
+
+  const quarantine = (
+    owner as unknown as { quarantine?: (reason: string) => void }
+  ).quarantine;
+  expect(quarantine).toBeFunction();
+  expect(() => quarantine?.('replacement must refuse')).toThrow();
+  expect(existsSync(join(lockPath, '.quarantine.json'))).toBe(false);
+  rmSync(lockPath, { recursive: true, force: true });
+  rmSync(replacement, { recursive: true, force: true });
+});

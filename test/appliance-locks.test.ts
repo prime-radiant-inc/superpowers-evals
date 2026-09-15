@@ -79,6 +79,57 @@ describe('appliance locks', () => {
     expect(existsSync(join(cfg.paths.locks, 'sync.lock'))).toBe(false);
   });
 
+  test('settlement failure retains the lifecycle fence for a later admission', async () => {
+    const cfg = loaded();
+
+    await expect(
+      withMutationLocks(
+        cfg,
+        'job-unsettled',
+        'grade',
+        async () => undefined,
+        () => {
+          throw new Error('captured container removal unresolved');
+        },
+      ),
+    ).rejects.toThrow('captured container removal unresolved');
+
+    expect(inspectLock(join(cfg.paths.locks, 'run.lock')).state).toBe('active');
+    expect(() =>
+      acquireLock({
+        loaded: cfg,
+        name: 'run.lock',
+        jobId: 'job-next',
+        command: 'grade',
+      }),
+    ).toThrow(/run.lock is held by job-unsettled/);
+  });
+
+  test('settlement can durably quarantine the shared lease before retaining the fence', async () => {
+    const cfg = loaded();
+    const liveSpendPath = cfg.config.live_spend_lock!;
+
+    await expect(
+      withMutationLocks(
+        cfg,
+        'job-quarantined',
+        'grade',
+        async () => undefined,
+        (host) => {
+          host.quarantine('captured container termination unresolved');
+          throw new Error('captured container termination unresolved');
+        },
+      ),
+    ).rejects.toThrow('captured container termination unresolved');
+
+    expect(existsSync(join(liveSpendPath, '.quarantine.json'))).toBe(true);
+    expect(existsSync(join(cfg.paths.locks, 'run.lock'))).toBe(true);
+    expect(existsSync(join(cfg.paths.locks, 'sync.lock'))).toBe(true);
+    expect(
+      readFileSync(join(liveSpendPath, '.quarantine.json'), 'utf8'),
+    ).toContain('captured container termination unresolved');
+  });
+
   test('existing run.lock fails before sync.lock is created', async () => {
     const cfg = loaded();
     acquireLock({

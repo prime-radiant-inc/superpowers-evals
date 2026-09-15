@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,12 +19,20 @@ import type {
 } from '../src/agents/command-runner.ts';
 import { createApplianceProgram } from '../src/appliance/cli.ts';
 import type { ApplianceGradeRequest } from '../src/appliance/grading.ts';
-import { runGradingJob, submitGradingJob } from '../src/appliance/grading.ts';
+import {
+  buildGradingRequest,
+  runGradingJob,
+  submitGradingJob,
+} from '../src/appliance/grading.ts';
+import {
+  inspectGradingCoverage,
+  readGradingCheckerFacts,
+} from '../src/appliance/grading-results.ts';
 import { createJob, readJob, updateJob } from '../src/appliance/jobs.ts';
 import { cancelJob } from '../src/appliance/process.ts';
 import { showPayload, statusPayload } from '../src/appliance/summary.ts';
 import type { LoadedApplianceStateConfig } from '../src/appliance/types.ts';
-import { GradeRecordSchema } from '../src/contracts/grading.ts';
+import { GradeRecordSchema, type Recipe } from '../src/contracts/grading.ts';
 
 function loaded(): LoadedApplianceStateConfig {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'appliance-grade-')));
@@ -114,20 +123,247 @@ function preflightRunner(
   return {
     run(command: string, args: readonly string[]): CommandResult {
       calls.push({ command, args });
-      if (command === 'git' && args.includes('rev-parse')) {
-        const repo = args[1] ?? '';
-        const fill =
-          repo === cfg.config.evals.path
-            ? 'b'
-            : repo === cfg.config.gauntlet.path
-              ? 'c'
-              : 'd';
-        return { status: 0, stdout: `${fill.repeat(40)}\n`, stderr: '' };
+      const git = fixtureGitResult(cfg, command, args);
+      if (git !== null) {
+        return git;
       }
       return { status: 0, stdout: '', stderr: '' };
     },
   };
 }
+
+function fixtureGitResult(
+  cfg: LoadedApplianceStateConfig,
+  command: string,
+  args: readonly string[],
+): CommandResult | null {
+  if (command !== 'git') return null;
+  const repo = args[1] ?? '';
+  if (args.includes('status')) {
+    return { status: 0, stdout: '', stderr: '' };
+  }
+  if (args.includes('cat-file')) {
+    const selector = args.at(-1) ?? '';
+    const separator = selector.indexOf(':');
+    const rel = separator < 0 ? '' : selector.slice(separator + 1);
+    const path = join(repo, ...rel.split('/'));
+    if (!existsSync(path)) return { status: 1, stdout: '', stderr: '' };
+    return { status: 0, stdout: 'blob\n', stderr: '' };
+  }
+  if (args.includes('rev-parse')) {
+    const selector = args.find((arg) => arg.includes(':'));
+    if (selector !== undefined) {
+      const separator = selector.indexOf(':');
+      const rel = selector.slice(separator + 1);
+      const path = join(repo, ...rel.split('/'));
+      if (!existsSync(path)) return { status: 1, stdout: '', stderr: '' };
+      const bytes = readFileSync(path);
+      const blob = createHash('sha1')
+        .update(`blob ${bytes.byteLength}\0`)
+        .update(bytes)
+        .digest('hex');
+      return { status: 0, stdout: `${blob}\n`, stderr: '' };
+    }
+    const fill =
+      repo === cfg.config.evals.path
+        ? 'b'
+        : repo === cfg.config.gauntlet.path
+          ? 'c'
+          : 'd';
+    return { status: 0, stdout: `${fill.repeat(40)}\n`, stderr: '' };
+  }
+  return null;
+}
+
+function refusedGrade(gradeId: string, sourcePath: string): unknown {
+  return {
+    schema_version: 1,
+    grade_id: gradeId,
+    source: null,
+    source_path: sourcePath,
+    created_at: '2026-09-15T00:00:00.000Z',
+    finished_at: '2026-09-15T00:00:01.000Z',
+    status: 'refused',
+    request_sha256: 'e'.repeat(64),
+    checks: [],
+    criteria: [],
+    summary: 'indeterminate',
+    error: 'retained source was not terminal',
+  };
+}
+
+function mixedRequest(cfg: LoadedApplianceStateConfig): ApplianceGradeRequest {
+  const request = requestFor(cfg);
+  const second = join(cfg.config.container.results_root, 'run-b');
+  mkdirSync(second, { recursive: true });
+  return { ...request, run_paths: [...request.run_paths, second] };
+}
+
+function markMixedPartial(
+  cfg: LoadedApplianceStateConfig,
+  jobId: string,
+  request: ApplianceGradeRequest,
+  gradeDir: string,
+): void {
+  mkdirSync(gradeDir, { recursive: true });
+  writeFileSync(
+    join(gradeDir, 'grade.json'),
+    `${JSON.stringify(refusedGrade(basename(gradeDir), request.run_paths[0] ?? ''))}\n`,
+  );
+  updateJob(cfg, jobId, (current) => ({
+    ...current,
+    status: 'running',
+    process: {
+      host_pid: process.pid,
+      host_pgid: process.pid,
+      container_pid: null,
+      container_pgid: null,
+    },
+    artifacts: { ...current.artifacts, grade_dirs: [gradeDir] },
+    grading_dispatch: {
+      requested_run_paths: [...request.run_paths],
+      container_run_paths: ['/run/quorum/grading-input/source-1/run-b'],
+      refused_run_paths: [request.run_paths[0] ?? ''],
+      grade_dirs: [gradeDir],
+    },
+  }));
+}
+
+test('grading status keeps mixed refusal plus in-flight valid source nonterminal', async () => {
+  const cfg = loaded();
+  const request = mixedRequest(cfg);
+  const job = await submitGradingJob({
+    loaded: cfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(cfg),
+  });
+  markMixedPartial(
+    cfg,
+    job.job_id,
+    request,
+    join(request.grades_root, 'refused'),
+  );
+
+  const coverageJob = readJob(cfg, job.job_id);
+  const coverage = inspectGradingCoverage({
+    root: request.grades_root,
+    request,
+    dispatch: coverageJob.grading_dispatch,
+    gradeDirs: coverageJob.artifacts.grade_dirs ?? [],
+  });
+  expect(coverage.complete).toBe(false);
+  expect(coverage.pending).toEqual([
+    '/run/quorum/grading-input/source-1/run-b',
+  ]);
+  expect(coverage.error).toBeNull();
+  const status = statusPayload(cfg, job.job_id);
+  expect(status.status).toBe('running');
+  expect(status.summary).toMatchObject({ refused: 1 });
+});
+
+test('grading cancellation does not settle from a refusal while a valid source is in flight', async () => {
+  const cfg = loaded();
+  const request = mixedRequest(cfg);
+  const job = await submitGradingJob({
+    loaded: cfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(cfg),
+  });
+  markMixedPartial(
+    cfg,
+    job.job_id,
+    request,
+    join(request.grades_root, 'refused'),
+  );
+
+  const cancelled = await import('../src/appliance/process.ts').then(
+    ({ cancelJob: cancel }) =>
+      cancel(
+        cfg,
+        job.job_id,
+        {
+          run: () => ({ status: 0, stdout: '', stderr: '' }),
+        },
+        {
+          graceMs: 0,
+          pollIntervalMs: 1,
+          processKill: () => {},
+        },
+      ),
+  );
+  expect(cancelled.status).toBe('lost');
+  expect(cancelled.result.summary).toContain('terminal artifact');
+});
+
+test('grading readers reject a symlinked grade directory and mismatched grade identity', async () => {
+  const cfg = loaded();
+  const request = requestFor(cfg);
+  const job = await submitGradingJob({
+    loaded: cfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(cfg),
+  });
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'grade-outside-')));
+  const target = join(outside, 'grade-link');
+  mkdirSync(target, { recursive: true });
+  writeFileSync(
+    join(target, 'grade.json'),
+    `${JSON.stringify(refusedGrade('grade-link', request.run_paths[0] ?? ''))}\n`,
+  );
+  const link = join(request.grades_root, 'grade-link');
+  mkdirSync(request.grades_root, { recursive: true });
+  symlinkSync(target, link, 'dir');
+  updateJob(cfg, job.job_id, (current) => ({
+    ...current,
+    status: 'running',
+    process: {
+      host_pid: process.pid,
+      host_pgid: process.pid,
+      container_pid: null,
+      container_pgid: null,
+    },
+    artifacts: { ...current.artifacts, grade_dirs: [link] },
+    grading_dispatch: {
+      requested_run_paths: [...request.run_paths],
+      container_run_paths: ['/run/quorum/grading-input/source-0/run-a'],
+      refused_run_paths: [],
+      grade_dirs: [link],
+    },
+  }));
+
+  expect(() => statusPayload(cfg, job.job_id)).toThrow();
+});
+
+test('grading admission rejects an ignored checker dependency', () => {
+  const cfg = loaded();
+  const request = requestFor(cfg);
+  const runner: CommandRunner = {
+    run(command, args) {
+      if (command === 'git' && args.includes('status')) {
+        return {
+          status: 0,
+          stdout: '!! recipes/check-a\n',
+          stderr: '',
+        };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  };
+
+  expect(() =>
+    buildGradingRequest({
+      loaded: cfg,
+      runPaths: request.run_paths,
+      recipePath: request.recipe_path,
+      evalsSha: request.evals_sha,
+      gauntletSha: request.gauntlet_sha,
+      runner,
+    }),
+  ).toThrow('ignored');
+});
 
 test('submitGradingJob writes an immutable grade job request before launch', async () => {
   const cfg = loaded();
@@ -136,6 +372,7 @@ test('submitGradingJob writes an immutable grade job request before launch', asy
     loaded: cfg,
     request,
     requester: { agent: null, thread: 'thread-a', task: 'task-a' },
+    runner: preflightRunner(cfg),
   });
 
   expect(job.kind).toBe('grade');
@@ -285,11 +522,16 @@ test('runGradingJob persists ordinary container grade references for a determini
     loaded: workerCfg,
     request,
     requester: { agent: null },
+    runner: preflightRunner(workerCfg),
   });
   const containerId = 'a'.repeat(64);
   let inputRoot = '';
   let evidenceRoot = '';
   let outputRoot = '';
+  let cleanupSawLifecycleLock = false;
+  let cleanupSawAllLifecycleLocks = false;
+  let failCleanup = false;
+  let execCount = 0;
   const calls: { command: string; args: readonly string[] }[] = [];
   const runner: CommandRunner = {
     run(
@@ -298,14 +540,8 @@ test('runGradingJob persists ordinary container grade references for a determini
       _options?: CommandOptions,
     ): CommandResult {
       calls.push({ command, args });
-      if (command === 'git' && args.includes('rev-parse')) {
-        const repo = args[1] ?? '';
-        return {
-          status: 0,
-          stdout: `${repo.endsWith('/evals') ? 'b' : repo.endsWith('/gauntlet') ? 'c' : 'd'.repeat(40)}${repo.endsWith('/evals') || repo.endsWith('/gauntlet') ? ''.padEnd(39, repo.endsWith('/evals') ? 'b' : 'c') : ''}\n`,
-          stderr: '',
-        };
-      }
+      const git = fixtureGitResult(workerCfg, command, args);
+      if (git !== null) return git;
       if (command === 'git' || command === 'bun') {
         return { status: 0, stdout: '', stderr: '' };
       }
@@ -384,13 +620,8 @@ test('runGradingJob persists ordinary container grade references for a determini
         if (args.includes('exec')) {
           const quorum = args.indexOf('quorum');
           const containerSource = args[quorum + 2] ?? '';
-          const source = join(
-            inputRoot,
-            ...containerSource
-              .replace('/run/quorum/grading-input/', '')
-              .split('/'),
-          );
-          const gradeId = 'worker-grade';
+          const source = containerSource;
+          const gradeId = `worker-grade-${execCount++}`;
           const gradeDir = join(outputRoot, gradeId);
           mkdirSync(gradeDir, { recursive: true });
           const criterion = {
@@ -406,6 +637,25 @@ test('runGradingJob persists ordinary container grade references for a determini
               },
             ],
           };
+          const frozenRequest = {
+            schema_version: 1,
+            status: 'frozen' as const,
+            grade_id: gradeId,
+            source_path: source,
+            implementations: [
+              {
+                check_id: 'check-worker',
+                kind: 'executable' as const,
+                path: '/workspace/evals/recipes/check-worker',
+                sha256: createHash('sha256')
+                  .update(readFileSync(checkerPath))
+                  .digest('hex'),
+                source_revision: null,
+                runtime_version: 'bun-container-fixture',
+              },
+            ],
+          };
+          const frozenRequestBody = `${JSON.stringify(frozenRequest)}\n`;
           const grade = GradeRecordSchema.parse({
             schema_version: 1,
             grade_id: gradeId,
@@ -419,7 +669,9 @@ test('runGradingJob persists ordinary container grade references for a determini
             created_at: '2026-09-15T00:00:00.000Z',
             finished_at: '2026-09-15T00:00:01.000Z',
             status: 'completed',
-            request_sha256: 'e'.repeat(64),
+            request_sha256: createHash('sha256')
+              .update(frozenRequestBody)
+              .digest('hex'),
             checks: [
               {
                 check_id: 'check-worker',
@@ -445,8 +697,21 @@ test('runGradingJob persists ordinary container grade references for a determini
             join(gradeDir, 'grade.json'),
             `${JSON.stringify(grade)}\n`,
           );
+          writeFileSync(join(gradeDir, 'request.json'), frozenRequestBody);
           return { status: 0, stdout: '__QUORUM_GRADING_PID=23\n', stderr: '' };
         }
+      }
+      if (command === 'docker' && args[0] === 'rm' && args[1] === '-f') {
+        cleanupSawLifecycleLock = existsSync(
+          join(workerCfg.paths.locks, 'run.lock'),
+        );
+        cleanupSawAllLifecycleLocks =
+          cleanupSawLifecycleLock &&
+          existsSync(join(workerCfg.paths.locks, 'sync.lock')) &&
+          existsSync(workerCfg.config.live_spend_lock ?? '');
+        return failCleanup
+          ? { status: 1, stdout: '', stderr: 'still running\n' }
+          : { status: 0, stdout: '', stderr: '' };
       }
       return { status: 0, stdout: '', stderr: '' };
     },
@@ -457,9 +722,161 @@ test('runGradingJob persists ordinary container grade references for a determini
   expect(finished.result.exit_code).toBe(0);
   expect(finished.artifacts.grade_dirs).toHaveLength(1);
   expect(finished.grading_dispatch?.container_run_paths).toHaveLength(1);
+  expect(cleanupSawLifecycleLock).toBe(true);
+  expect(cleanupSawAllLifecycleLocks).toBe(true);
+  expect(
+    readGradingCheckerFacts({
+      root: finished.grading_request?.grades_root ?? '',
+      gradeDirs: finished.artifacts.grade_dirs ?? [],
+      recipe: {
+        schema_version: 1,
+        name: 'worker',
+        rubric: './rubric.md',
+        checks: [
+          {
+            id: 'check-worker',
+            checker: './check-worker',
+            criteria: ['criterion-001'],
+            timeout_seconds: 1,
+          },
+        ],
+      },
+      evalsSha: request.evals_sha,
+      gauntletSha: request.gauntlet_sha,
+    }),
+  ).toEqual([
+    {
+      check_id: 'check-worker',
+      kind: 'executable',
+      path: '/workspace/evals/recipes/check-worker',
+      sha256: createHash('sha256')
+        .update(readFileSync(checkerPath))
+        .digest('hex'),
+      source_revision: request.evals_sha,
+      runtime_version: 'bun-container-fixture',
+    },
+  ]);
   expect(
     calls.some(({ args }) => args.includes('quorum') && args.includes('grade')),
   ).toBe(true);
+
+  const retry = await submitGradingJob({
+    loaded: workerCfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(workerCfg),
+  });
+  failCleanup = true;
+  await expect(runGradingJob(workerCfg, retry.job_id, runner)).rejects.toThrow(
+    'cleanup of captured grading container',
+  );
+  const quarantined = readJob(workerCfg, retry.job_id);
+  expect(quarantined.status).toBe('quarantined');
+  expect(
+    existsSync(join(workerCfg.config.root, 'grading-private', retry.job_id)),
+  ).toBe(true);
+  expect(
+    existsSync(
+      join(workerCfg.config.live_spend_lock ?? '', '.quarantine.json'),
+    ),
+  ).toBe(true);
+});
+
+test('grading provenance uses the observed Gauntlet launcher identity and revision', () => {
+  const cfg = loaded();
+  const gradesRoot = join(cfg.config.root, 'gauntlet-grades');
+  const gradeDir = join(gradesRoot, 'gauntlet-grade');
+  mkdirSync(gradeDir, { recursive: true });
+  const source = '/run/quorum/grading-input/source-0/run-a';
+  const launcher = join(cfg.config.root, 'bin/gauntlet-selected');
+  mkdirSync(join(cfg.config.root, 'bin'), { recursive: true });
+  writeFileSync(launcher, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  chmodSync(launcher, 0o700);
+  const launcherSha = createHash('sha256')
+    .update(readFileSync(launcher))
+    .digest('hex');
+  const frozenRequest = {
+    schema_version: 1,
+    status: 'frozen' as const,
+    grade_id: 'gauntlet-grade',
+    source_path: source,
+    implementations: [
+      {
+        check_id: 'check-gauntlet',
+        kind: 'gauntlet-assess' as const,
+        path: launcher,
+        sha256: launcherSha,
+        source_revision: null,
+        runtime_version: 'bun-container-fixture',
+      },
+    ],
+  };
+  const frozenRequestBody = `${JSON.stringify(frozenRequest)}\n`;
+  const grade = GradeRecordSchema.parse({
+    schema_version: 1,
+    grade_id: 'gauntlet-grade',
+    source: {
+      key: source,
+      path: source,
+      run_id: 'run-a',
+      mode: 'legacy',
+    },
+    source_path: source,
+    created_at: '2026-09-15T00:00:00.000Z',
+    finished_at: '2026-09-15T00:00:01.000Z',
+    status: 'completed',
+    request_sha256: createHash('sha256')
+      .update(frozenRequestBody)
+      .digest('hex'),
+    checks: [],
+    criteria: [],
+    summary: 'indeterminate',
+    error: null,
+  });
+  writeFileSync(join(gradeDir, 'grade.json'), `${JSON.stringify(grade)}\n`);
+  writeFileSync(join(gradeDir, 'request.json'), frozenRequestBody);
+  const recipe: Recipe = {
+    schema_version: 1,
+    name: 'gauntlet',
+    rubric: 'retained',
+    checks: [
+      {
+        id: 'check-gauntlet',
+        checker: 'gauntlet-assess',
+        criteria: ['criterion-a'],
+        timeout_seconds: 1,
+      },
+    ],
+  };
+
+  expect(
+    readGradingCheckerFacts({
+      root: gradesRoot,
+      gradeDirs: [gradeDir],
+      recipe,
+      evalsSha: 'b'.repeat(40),
+      gauntletSha: 'c'.repeat(40),
+    }),
+  ).toEqual([
+    {
+      check_id: 'check-gauntlet',
+      kind: 'gauntlet-assess',
+      path: launcher,
+      sha256: launcherSha,
+      source_revision: 'c'.repeat(40),
+      runtime_version: 'bun-container-fixture',
+    },
+  ]);
+  writeFileSync(join(gradeDir, 'request.json'), `${frozenRequestBody}tampered`);
+  expect(() =>
+    readGradingCheckerFacts({
+      root: gradesRoot,
+      gradeDirs: [gradeDir],
+      recipe,
+      evalsSha: 'b'.repeat(40),
+      gauntletSha: 'c'.repeat(40),
+    }),
+  ).toThrow('grade request digest');
 });
 
 test('runGradingJob publishes an explicit refusal and skips Docker when every source cannot be prepared', async () => {
@@ -476,6 +893,7 @@ test('runGradingJob publishes an explicit refusal and skips Docker when every so
     loaded: workerCfg,
     request,
     requester: { agent: null },
+    runner: preflightRunner(workerCfg),
   });
   const calls: { command: string; args: readonly string[] }[] = [];
   await runGradingJob(workerCfg, job.job_id, preflightRunner(workerCfg, calls));
@@ -518,6 +936,7 @@ test('runGradingJob rejects a changed pinned recipe before source staging or con
     loaded: workerCfg,
     request,
     requester: { agent: null },
+    runner: preflightRunner(workerCfg),
   });
   writeFileSync(request.recipe_path, 'schema_version: 1\nname: changed\n');
   const calls: { command: string; args: readonly string[] }[] = [];
@@ -530,6 +949,47 @@ test('runGradingJob rejects a changed pinned recipe before source staging or con
   expect(failed.status).toBe('failed');
   expect(failed.result.exit_code).toBe(1);
   expect(failed.container).toBeNull();
+  expect(calls.some(({ command }) => command === 'docker')).toBe(false);
+});
+
+test('runGradingJob rechecks the pinned checker identity before dispatch', async () => {
+  const cfg = loaded();
+  const workerCfg: LoadedApplianceStateConfig = {
+    ...cfg,
+    config: {
+      ...cfg.config,
+      live_spend_lock: join(cfg.config.root, 'live-spend.lock.d'),
+    },
+  };
+  const request = requestFor(cfg);
+  const job = await submitGradingJob({
+    loaded: workerCfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(workerCfg),
+  });
+  writeFileSync(
+    join(workerCfg.config.evals.path, 'recipes/check-a'),
+    '#!/bin/sh\nexit 1\n',
+    {
+      mode: 0o700,
+    },
+  );
+  const calls: { command: string; args: readonly string[] }[] = [];
+  const base = preflightRunner(workerCfg, calls);
+  const runner: CommandRunner = {
+    run(command, args, options) {
+      if (command === 'git' && args.includes('--ignored=matching')) {
+        return { status: 0, stdout: ' M recipes/check-a\n', stderr: '' };
+      }
+      return base.run(command, args, options);
+    },
+  };
+
+  await expect(runGradingJob(workerCfg, job.job_id, runner)).rejects.toThrow(
+    'modified, untracked, or ignored',
+  );
+  expect(readJob(workerCfg, job.job_id).container).toBeNull();
   expect(calls.some(({ command }) => command === 'docker')).toBe(false);
 });
 
@@ -584,6 +1044,7 @@ test('grade cancellation targets the captured container id and keeps the termina
     loaded: cfg,
     request,
     requester: { agent: null },
+    runner: preflightRunner(cfg),
   });
   const gradesRoot = join(cfg.config.root, 'grades');
   const gradeDir = join(gradesRoot, 'cancelled-grade');
@@ -594,12 +1055,12 @@ test('grade cancellation targets the captured container id and keeps the termina
       schema_version: 1,
       grade_id: 'cancelled-grade',
       source: {
-        key: request.run_paths[0],
-        path: request.run_paths[0],
+        key: '/run/quorum/grading-input/source-0/run-a',
+        path: '/run/quorum/grading-input/source-0/run-a',
         run_id: 'run-a',
         mode: 'legacy',
       },
-      source_path: request.run_paths[0],
+      source_path: '/run/quorum/grading-input/source-0/run-a',
       created_at: '2026-09-15T00:00:00.000Z',
       finished_at: '2026-09-15T00:00:01.000Z',
       status: 'cancelled',
@@ -796,6 +1257,7 @@ test('runGradingJob retains a mixed refusal and valid grade with distinct checke
     loaded: workerCfg,
     request,
     requester: { agent: null },
+    runner: preflightRunner(workerCfg),
   });
 
   const scriptsRoot = join(cfg.config.evals.path, 'scripts');
@@ -809,6 +1271,7 @@ test('runGradingJob retains a mixed refusal and valid grade with distinct checke
   let outputRoot = '';
   let credentialsRoot = '';
   let execCount = 0;
+  let failInnerGrade = false;
   const stagedCredentials: Record<string, string> = {};
   const calls: { command: string; args: readonly string[] }[] = [];
   const baseRunner = preflightRunner(workerCfg, calls);
@@ -919,12 +1382,16 @@ test('runGradingJob retains a mixed refusal and valid grade with distinct checke
           return { status: 0, stdout: `${containerId}\n`, stderr: '' };
         }
         if (args.includes('exec')) {
+          if (failInnerGrade) {
+            return {
+              status: 1,
+              stdout: '',
+              stderr: 'inner quorum grade failed before publication\n',
+            };
+          }
           const quorum = args.indexOf('quorum');
           const containerSource = args[quorum + 2] ?? '';
-          const relativeSource = containerSource
-            .replace('/run/quorum/grading-input/', '')
-            .split('/');
-          const source = join(inputRoot, ...relativeSource);
+          const source = containerSource;
           const gradeId = `mixed-grade-${execCount++}`;
           const gradeDir = join(outputRoot, gradeId);
           mkdirSync(gradeDir, { recursive: true });
@@ -946,6 +1413,35 @@ test('runGradingJob retains a mixed refusal and valid grade with distinct checke
               evidence: [{ kind: 'input' as const, path: 'output/review.txt' }],
             },
           ];
+          const frozenRequest = {
+            schema_version: 1,
+            status: 'frozen' as const,
+            grade_id: gradeId,
+            source_path: source,
+            implementations: [
+              {
+                check_id: 'check-one',
+                kind: 'executable' as const,
+                path: '/workspace/evals/recipes/check-one',
+                sha256: createHash('sha256')
+                  .update(readFileSync(checkerOne))
+                  .digest('hex'),
+                source_revision: null,
+                runtime_version: 'bun-container-fixture',
+              },
+              {
+                check_id: 'check-two',
+                kind: 'executable' as const,
+                path: '/workspace/evals/recipes/check-two',
+                sha256: createHash('sha256')
+                  .update(readFileSync(checkerTwo))
+                  .digest('hex'),
+                source_revision: null,
+                runtime_version: 'bun-container-fixture',
+              },
+            ],
+          };
+          const frozenRequestBody = `${JSON.stringify(frozenRequest)}\n`;
           const grade = GradeRecordSchema.parse({
             schema_version: 1,
             grade_id: gradeId,
@@ -959,7 +1455,9 @@ test('runGradingJob retains a mixed refusal and valid grade with distinct checke
             created_at: '2026-09-15T00:00:00.000Z',
             finished_at: '2026-09-15T00:00:01.000Z',
             status: 'completed',
-            request_sha256: 'e'.repeat(64),
+            request_sha256: createHash('sha256')
+              .update(frozenRequestBody)
+              .digest('hex'),
             checks: ['check-one', 'check-two'].map((checkId, index) => ({
               check_id: checkId,
               status: 'completed',
@@ -983,6 +1481,7 @@ test('runGradingJob retains a mixed refusal and valid grade with distinct checke
             join(gradeDir, 'grade.json'),
             `${JSON.stringify(grade)}\n`,
           );
+          writeFileSync(join(gradeDir, 'request.json'), frozenRequestBody);
           return { status: 0, stdout: '__QUORUM_GRADING_PID=23\n', stderr: '' };
         }
       }
@@ -1022,6 +1521,22 @@ test('runGradingJob retains a mixed refusal and valid grade with distinct checke
         command.endsWith('scripts/evals-container') && args.includes('grade'),
     ),
   ).toBe(true);
+
+  const failedLaunch = await submitGradingJob({
+    loaded: workerCfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(workerCfg),
+  });
+  failInnerGrade = true;
+  await runGradingJob(workerCfg, failedLaunch.job_id, runner);
+  const failed = readJob(workerCfg, failedLaunch.job_id);
+  expect(failed.status).toBe('failed');
+  expect(failed.result.exit_code).toBe(1);
+  expect(failed.grading_dispatch?.refused_run_paths).toEqual([refusedPath]);
+  expect(failed.grading_dispatch?.container_run_paths).toHaveLength(1);
+  expect(failed.artifacts.grade_dirs).toHaveLength(1);
+  expect(failed.container).toMatchObject({ id: containerId });
 });
 
 function updateJobForCancellation(
@@ -1065,7 +1580,7 @@ function updateJobForCancellation(
     },
     grading_dispatch: {
       requested_run_paths: current.grading_request?.run_paths ?? [],
-      container_run_paths: [],
+      container_run_paths: ['/run/quorum/grading-input/source-0/run-a'],
       refused_run_paths: [],
       grade_dirs: [args.gradeDir],
     },

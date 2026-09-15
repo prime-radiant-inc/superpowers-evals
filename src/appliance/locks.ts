@@ -200,18 +200,43 @@ export async function withMutationLocks<T>(
   jobId: string,
   command: ApplianceCommandKind,
   fn: () => Promise<T>,
+  onSettled?: (host: LiveSpendLock) => Promise<void> | void,
 ): Promise<T> {
   const run = acquireLock({ loaded, name: 'run.lock', jobId, command });
   let sync: LockHandle | null = null;
   let host: LiveSpendLock | undefined;
+  // A cleanup failure means a captured descendant may still be consuming
+  // resources. Leave the lifecycle locks in place so a later admission cannot
+  // race it; the stale owner can be repaired through the existing state-only
+  // lock/reconciliation path after the worker exits.
+  let retainLocks = false;
   try {
     host = acquireMutationLease(loaded);
     sync = acquireLock({ loaded, name: 'sync.lock', jobId, command });
-    return await fn();
+    let value: T;
+    let bodyError: unknown;
+    let bodyFailed = false;
+    try {
+      value = await fn();
+    } catch (error: unknown) {
+      bodyFailed = true;
+      bodyError = error;
+      value = undefined as T;
+    }
+    try {
+      await onSettled?.(host);
+    } catch (error: unknown) {
+      retainLocks = true;
+      throw error;
+    }
+    if (bodyFailed) throw bodyError;
+    return value;
   } finally {
-    sync?.release();
-    host?.release();
-    run.release();
+    if (!retainLocks) {
+      sync?.release();
+      host?.release();
+      run.release();
+    }
   }
 }
 

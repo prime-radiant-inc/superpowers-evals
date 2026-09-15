@@ -8,12 +8,15 @@ import {
   readFileSync,
 } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { CommandRunner } from '../agents/command-runner.ts';
 import {
-  type GradeRecord,
-  GradeRecordSchema,
-  type GradingInput,
-  type Recipe,
+  type CommandRunner,
+  defaultCommandRunner,
+} from '../agents/command-runner.ts';
+import type { LiveSpendLock } from '../campaign/locks.ts';
+import type {
+  GradeRecord,
+  GradingInput,
+  Recipe,
 } from '../contracts/grading.ts';
 import { loadCredentialsFile } from '../credentials/file.ts';
 import { mantleBaseUrl, resolveApiKeyEnvName } from '../credentials/resolve.ts';
@@ -45,6 +48,11 @@ import {
   loadGradingCredentialBundleEnv,
   stageGradingCredentials,
 } from './grading-credentials.ts';
+import { verifyGradingDependencies } from './grading-dependencies.ts';
+import {
+  inspectGradingCoverage,
+  readGradingCheckerFacts,
+} from './grading-results.ts';
 import { createJob, readJob, updateJob } from './jobs.ts';
 import { withMutationLocks } from './locks.ts';
 import {
@@ -58,7 +66,7 @@ import {
   launchLiveCommand,
 } from './process.ts';
 import { writeGradingProvenance } from './provenance.ts';
-import { ensurePrivateDirNoFollow } from './safe-fs.ts';
+import { assertNoFollowDirChain, ensurePrivateDirNoFollow } from './safe-fs.ts';
 import {
   type ApplianceGradeRequest,
   ApplianceGradeRequestSchema,
@@ -140,11 +148,24 @@ export function buildGradingRequest(args: {
   recipePath: string;
   evalsSha: string;
   gauntletSha: string;
+  runner: CommandRunner;
 }): ApplianceGradeRequest {
   const recipePath = resolve(args.recipePath);
+  assertNoFollowDirChain(
+    args.loaded.config.evals.path,
+    resolve(recipePath, '..'),
+    'grading recipe',
+  );
   requireRegularFile(recipePath, 'grading recipe');
   const recipeBytes = readFileSync(recipePath);
   const recipe = loadRecipeBytes(recipePath, recipeBytes.toString('utf8'));
+  verifyGradingDependencies({
+    loaded: args.loaded,
+    recipe,
+    recipePath,
+    evalsSha: args.evalsSha,
+    runner: args.runner,
+  });
   return ApplianceGradeRequestSchema.parse({
     run_paths: [...args.runPaths].map((path) => resolve(path)),
     recipe_path: recipePath,
@@ -448,6 +469,7 @@ function requireRealDirectory(path: string, label: string): void {
 function validateRequest(
   loaded: LoadedApplianceStateConfig,
   rawRequest: ApplianceGradeRequest,
+  runner: CommandRunner = defaultCommandRunner,
 ): ApplianceGradeRequest {
   const request = ApplianceGradeRequestSchema.parse(rawRequest);
   const resultsRoot = resolve(loaded.config.container.results_root);
@@ -483,6 +505,11 @@ function validateRequest(
       `grading recipe must stay under pinned evals checkout ${evalsRoot}: ${request.recipe_path}`,
     );
   }
+  assertNoFollowDirChain(
+    evalsRoot,
+    resolve(recipePath, '..'),
+    'grading recipe',
+  );
   requireRegularFile(recipePath, 'grading recipe');
   const recipeBytes = readFileSync(recipePath);
   const recipeSha = createHash('sha256').update(recipeBytes).digest('hex');
@@ -541,6 +568,13 @@ function validateRequest(
       }
     }
   }
+  verifyGradingDependencies({
+    loaded,
+    recipe,
+    recipePath,
+    evalsSha: request.evals_sha,
+    runner,
+  });
   return {
     ...request,
     run_paths: request.run_paths.map((path) => resolve(path)),
@@ -595,34 +629,6 @@ function newlyCreatedGradeDirectories(
   before: ReadonlySet<string>,
 ): string[] {
   return gradeDirectories(root).filter((path) => !before.has(path));
-}
-
-function readGradeRecords(gradeDirs: readonly string[]): GradeRecord[] {
-  const grades: GradeRecord[] = [];
-  for (const gradeDir of gradeDirs) {
-    const path = join(gradeDir, 'grade.json');
-    if (!existsSync(path)) continue;
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
-      throw new ApplianceError(
-        'config_invalid',
-        'grading-output',
-        `grade artifact is not a regular file: ${path}`,
-      );
-    }
-    try {
-      grades.push(
-        GradeRecordSchema.parse(JSON.parse(readFileSync(path, 'utf8'))),
-      );
-    } catch (error: unknown) {
-      throw new ApplianceError(
-        'config_invalid',
-        'grading-output',
-        `grade artifact is invalid: ${path}: ${errorText(error)}`,
-      );
-    }
-  }
-  return grades;
 }
 
 function updateGradingProcess(
@@ -700,42 +706,6 @@ function gradingRecipeContainerPath(
     );
   }
   return `/workspace/evals/${rel.split(sep).join('/')}`;
-}
-
-function gradingCheckerFacts(
-  recipe: Recipe,
-  evalsSha: string,
-): Array<{
-  readonly check_id: string;
-  readonly kind: 'gauntlet-assess' | 'executable';
-  readonly path: string;
-  readonly sha256: string;
-  readonly source_revision: string | null;
-  readonly runtime_version: string;
-}> {
-  return recipe.checks.map((check) => {
-    if (check.checker === 'gauntlet-assess') {
-      return {
-        check_id: check.id,
-        kind: 'gauntlet-assess' as const,
-        path: 'gauntlet-assess',
-        sha256: createHash('sha256').update('gauntlet-assess').digest('hex'),
-        source_revision: evalsSha,
-        runtime_version: Bun.version,
-      };
-    }
-    requireRegularFile(check.checker, `grading checker ${check.id}`);
-    return {
-      check_id: check.id,
-      kind: 'executable' as const,
-      path: check.checker,
-      sha256: createHash('sha256')
-        .update(readFileSync(check.checker))
-        .digest('hex'),
-      source_revision: evalsSha,
-      runtime_version: Bun.version,
-    };
-  });
 }
 
 function gradingSources(valid: readonly PreparedSource[]): Array<{
@@ -818,8 +788,13 @@ export async function submitGradingJob(args: {
     thread?: string | null;
     task?: string | null;
   };
+  runner?: CommandRunner;
 }): Promise<JobRecord> {
-  const request = validateRequest(args.loaded, args.request);
+  const request = validateRequest(
+    args.loaded,
+    args.request,
+    args.runner ?? defaultCommandRunner,
+  );
   return createJob(args.loaded, {
     kind: 'grade',
     superpowersRef: 'HEAD',
@@ -848,6 +823,69 @@ export async function runGradingJob(
   let capturedLease: GradingContainerLease | null = null;
   let capturedRunner: CommandRunner | null = null;
   let workerError: ApplianceError | null = null;
+  const cleanupGradingResources = (host: LiveSpendLock): void => {
+    let cleanupFailure: unknown = null;
+    let terminationUnresolved = false;
+    if (capturedLease !== null && capturedRunner !== null) {
+      try {
+        removeCapturedGradingContainer(capturedRunner, capturedLease);
+      } catch (error: unknown) {
+        cleanupFailure = error;
+        terminationUnresolved = true;
+      }
+    }
+    // Preserve the private tree when exact container removal is unresolved:
+    // it is the recoverable evidence needed to diagnose and settle that
+    // lifecycle failure. Once the container is gone, retire the staging tree
+    // while the same lifecycle locks are still held.
+    if (cleanupFailure === null && privateRoot !== null) {
+      try {
+        removeTree(privateRoot);
+      } catch (error: unknown) {
+        cleanupFailure = new ApplianceError(
+          'container_recreate_required',
+          'grading-cleanup',
+          `cleanup of private grading staging failed: ${errorText(error)}`,
+        );
+      }
+    }
+    if (cleanupFailure === null) return;
+    if (terminationUnresolved) {
+      try {
+        host.quarantine(
+          `grading container ${capturedLease?.id ?? '(captured identity unavailable)'} termination was not confirmed`,
+        );
+      } catch (error: unknown) {
+        cleanupFailure = new ApplianceError(
+          'container_recreate_required',
+          'grading-cleanup',
+          `${errorText(cleanupFailure)}; shared live-spend quarantine failed: ${errorText(error)}`,
+        );
+      }
+    }
+    const stable =
+      cleanupFailure instanceof ApplianceError
+        ? cleanupFailure
+        : new ApplianceError(
+            'container_recreate_required',
+            'grading-cleanup',
+            errorText(cleanupFailure),
+          );
+    try {
+      updateJob(loaded, jobId, (current) => ({
+        ...current,
+        status: 'quarantined',
+        finished_at: current.finished_at ?? new Date().toISOString(),
+        result: { exit_code: 1, summary: stable.message },
+        error: {
+          code: stable.code,
+          step: stable.step,
+          message: stable.message,
+        },
+      }));
+    } catch {}
+    throw stable;
+  };
   try {
     const initial = readJob(loaded, jobId);
     if (initial.kind !== 'grade' || initial.grading_request == null) {
@@ -859,310 +897,349 @@ export async function runGradingJob(
     }
     if (isTerminalGradingStatus(initial.status)) return;
 
-    await withMutationLocks(loaded, jobId, 'grade', async () => {
-      const job = readJob(loaded, jobId);
-      if (job.kind !== 'grade' || job.grading_request == null) {
-        throw new ApplianceError(
-          'config_invalid',
-          'grading-worker',
-          `job ${jobId} is not an appliance grading job`,
+    await withMutationLocks(
+      loaded,
+      jobId,
+      'grade',
+      async () => {
+        const job = readJob(loaded, jobId);
+        if (job.kind !== 'grade' || job.grading_request == null) {
+          throw new ApplianceError(
+            'config_invalid',
+            'grading-worker',
+            `job ${jobId} is not an appliance grading job`,
+          );
+        }
+        if (isTerminalGradingStatus(job.status)) return;
+        const gradingRunner = commandRunner ?? defaultCommandRunner;
+        const request = validateRequest(
+          loaded,
+          job.grading_request,
+          gradingRunner,
         );
-      }
-      if (isTerminalGradingStatus(job.status)) return;
-      const request = validateRequest(loaded, job.grading_request);
-      if (
-        job.credential_scope === null ||
-        job.credential_scope.kind !== 'grading'
-      ) {
-        throw new ApplianceError(
-          'config_invalid',
-          'grading-worker',
-          `job ${jobId} does not carry a grading credential scope`,
-        );
-      }
-      if (
-        JSON.stringify(job.credential_scope) !== JSON.stringify(request.scope)
-      ) {
-        throw new ApplianceError(
-          'config_invalid',
-          'grading-worker',
-          `job ${jobId} grading scope does not match its frozen request`,
-        );
-      }
+        if (
+          job.credential_scope === null ||
+          job.credential_scope.kind !== 'grading'
+        ) {
+          throw new ApplianceError(
+            'config_invalid',
+            'grading-worker',
+            `job ${jobId} does not carry a grading credential scope`,
+          );
+        }
+        if (
+          JSON.stringify(job.credential_scope) !== JSON.stringify(request.scope)
+        ) {
+          throw new ApplianceError(
+            'config_invalid',
+            'grading-worker',
+            `job ${jobId} grading scope does not match its frozen request`,
+          );
+        }
 
-      const preflight = await preflightGradingJob({
-        loaded,
-        jobId,
-        request,
-        ...(commandRunner === undefined ? {} : { runner: commandRunner }),
-      });
-      updateJob(loaded, jobId, (current) => ({
-        ...current,
-        refs: preflight.refs,
-        error: null,
-      }));
-
-      // Establish the cleanup authority before creating any descendant. If
-      // preparation refuses halfway through, the finally block still owns
-      // the private staging tree and can retire it safely.
-      privateRoot = privateRootForJob(loaded, jobId);
-      const partition = stageRetainedSources({
-        loaded,
-        jobId,
-        request,
-        preflight,
-      });
-      privateRoot = partition.privateRoot;
-      const gradesRoot = resolve(request.grades_root);
-      const beforeGradeDirs = new Set(gradeDirectories(gradesRoot));
-      let gradeDirs = [...partition.gradeDirs];
-      const dispatchBefore = gradeDispatch(request, partition, gradeDirs);
-      updateJob(loaded, jobId, (current) => ({
-        ...current,
-        started_at: current.started_at ?? new Date().toISOString(),
-        grading_dispatch: dispatchBefore,
-        artifacts: {
-          ...current.artifacts,
-          grade_dirs: gradeDirs,
-        },
-        progress: {
-          last_heartbeat_at: new Date().toISOString(),
-          running: partition.valid.length,
-          done: partition.refused.length,
-          queued: partition.valid.length,
-        },
-      }));
-
-      if (partition.valid.length === 0) {
-        markGradingTerminal(
+        const preflight = await preflightGradingJob({
           loaded,
           jobId,
-          'done',
-          2,
-          'all retained sources were refused',
-          gradeDirs,
-          dispatchBefore,
-        );
-        return;
-      }
-
-      const gradingRunner =
-        commandRunner ??
-        (await import('../agents/command-runner.ts')).defaultCommandRunner;
-      capturedRunner = gradingRunner;
-      requireDockerExecEnvFile(gradingRunner);
-      buildContainer(loaded, gradingRunner);
-
-      const hasCredentialMaterial = request.scope.checks.some(
-        (check) => check.credential !== null,
-      );
-      let gradingCredentialRoot: string | null = null;
-      let credentialBundle: { name: 'blessed'; bundle_id: string } | null =
-        null;
-      if (hasCredentialMaterial) {
-        const credentialLoaded = loadCredentialConfig(loaded.configPath);
-        const bundleEnv = loadGradingCredentialBundleEnv(loaded, request.scope);
-        const staged = stageGradingCredentials({
-          loaded,
-          scope: request.scope,
-          bundleEnv,
-          stageRoot: join(partition.privateRoot, 'credentials'),
+          request,
+          ...(commandRunner === undefined ? {} : { runner: commandRunner }),
         });
-        gradingCredentialRoot = staged.privateRoot;
-        credentialBundle = {
-          name: 'blessed',
-          bundle_id: credentialLoaded.bundle.bundle_id,
-        };
-      }
-
-      const scopeEnvFile = join(partition.privateRoot, 'scope.exec.env');
-      const scopeBytes = Buffer.from(
-        JSON.stringify(request.scope),
-        'utf8',
-      ).toString('base64');
-      writePrivateText(
-        scopeEnvFile,
-        `QUORUM_GRADING_SCOPE_B64=${scopeBytes}\n`,
-      );
-
-      const lease = reconcileGradingContainer(
-        loaded,
-        gradingRunner,
-        request.scope,
-        partition.mounts,
-        gradingCredentialRoot,
-        partition.evidenceMount,
-      );
-      capturedLease = lease;
-      const containerEvidence = {
-        ...leaseToJobContainerEvidence(lease),
-        grading_mounts: lease.gradingMounts,
-        grading_evidence_mount: lease.gradingEvidenceMount,
-      };
-      updateJob(loaded, jobId, (current) => ({
-        ...current,
-        credential_bundle: credentialBundle,
-        container: containerEvidence,
-      }));
-
-      const recipeContainerPath = gradingRecipeContainerPath(
-        loaded,
-        request.recipe_path,
-      );
-      writeGradingProvenance(loaded, jobId, {
-        recipe: {
-          path: request.recipe_path,
-          sha256: request.recipe_sha256,
-          name: preflight.recipe.name,
-          checks: preflight.recipe.checks,
-        },
-        sources: gradingSources(partition.valid),
-        checkers: gradingCheckerFacts(
-          preflight.recipe,
-          preflight.refs.evals_resolved_sha,
-        ),
-        mounts: partition.mounts,
-        gradingEvidenceMount: partition.evidenceMount,
-        gradingCredentialRoot,
-      });
-
-      const commandArgs = gradingExecArgs(
-        loaded,
-        lease,
-        jobId,
-        partition.valid.map((source) => source.containerPath),
-        recipeContainerPath,
-        scopeEnvFile,
-      );
-      let processInfo: LiveProcessInfo | null = null;
-      let observedStdout = '';
-      let observedContainerPgid: number | null = null;
-      const recordProgress = (): void => {
         updateJob(loaded, jobId, (current) => ({
           ...current,
+          refs: preflight.refs,
+          error: null,
+        }));
+
+        // Establish the cleanup authority before creating any descendant. If
+        // preparation refuses halfway through, the finally block still owns
+        // the private staging tree and can retire it safely.
+        privateRoot = privateRootForJob(loaded, jobId);
+        const partition = stageRetainedSources({
+          loaded,
+          jobId,
+          request,
+          preflight,
+        });
+        privateRoot = partition.privateRoot;
+        const gradesRoot = resolve(request.grades_root);
+        const beforeGradeDirs = new Set(gradeDirectories(gradesRoot));
+        let gradeDirs = [...partition.gradeDirs];
+        const dispatchBefore = gradeDispatch(request, partition, gradeDirs);
+        updateJob(loaded, jobId, (current) => ({
+          ...current,
+          started_at: current.started_at ?? new Date().toISOString(),
+          grading_dispatch: dispatchBefore,
+          artifacts: {
+            ...current.artifacts,
+            grade_dirs: gradeDirs,
+          },
           progress: {
             last_heartbeat_at: new Date().toISOString(),
             running: partition.valid.length,
-            done: gradeDirs.length,
-            queued: Math.max(0, partition.valid.length - gradeDirs.length),
+            done: partition.refused.length,
+            queued: partition.valid.length,
           },
         }));
-      };
-      const streamStdout = (chunk: string): void => {
-        observedStdout += chunk;
-        const marker = observedStdout.match(/__QUORUM_GRADING_PID=(\d+)/);
-        if (marker !== undefined && marker !== null) {
-          const candidate = Number(marker[1]);
-          if (Number.isSafeInteger(candidate) && candidate > 1) {
-            observedContainerPgid = candidate;
-            if (processInfo !== null) {
-              updateGradingProcess(
-                loaded,
-                jobId,
-                processInfo,
-                observedContainerPgid,
-              );
+
+        if (partition.valid.length === 0) {
+          markGradingTerminal(
+            loaded,
+            jobId,
+            'done',
+            2,
+            'all retained sources were refused',
+            gradeDirs,
+            dispatchBefore,
+          );
+          return;
+        }
+
+        capturedRunner = gradingRunner;
+        requireDockerExecEnvFile(gradingRunner);
+        buildContainer(loaded, gradingRunner);
+
+        const hasCredentialMaterial = request.scope.checks.some(
+          (check) => check.credential !== null,
+        );
+        let gradingCredentialRoot: string | null = null;
+        let credentialBundle: { name: 'blessed'; bundle_id: string } | null =
+          null;
+        if (hasCredentialMaterial) {
+          const credentialLoaded = loadCredentialConfig(loaded.configPath);
+          const bundleEnv = loadGradingCredentialBundleEnv(
+            loaded,
+            request.scope,
+          );
+          const staged = stageGradingCredentials({
+            loaded,
+            scope: request.scope,
+            bundleEnv,
+            stageRoot: join(partition.privateRoot, 'credentials'),
+          });
+          gradingCredentialRoot = staged.privateRoot;
+          credentialBundle = {
+            name: 'blessed',
+            bundle_id: credentialLoaded.bundle.bundle_id,
+          };
+        }
+
+        const scopeEnvFile = join(partition.privateRoot, 'scope.exec.env');
+        const scopeBytes = Buffer.from(
+          JSON.stringify(request.scope),
+          'utf8',
+        ).toString('base64');
+        writePrivateText(
+          scopeEnvFile,
+          `QUORUM_GRADING_SCOPE_B64=${scopeBytes}\n`,
+        );
+
+        const lease = reconcileGradingContainer(
+          loaded,
+          gradingRunner,
+          request.scope,
+          partition.mounts,
+          gradingCredentialRoot,
+          partition.evidenceMount,
+        );
+        capturedLease = lease;
+        const containerEvidence = {
+          ...leaseToJobContainerEvidence(lease),
+          grading_mounts: lease.gradingMounts,
+          grading_evidence_mount: lease.gradingEvidenceMount,
+        };
+        updateJob(loaded, jobId, (current) => ({
+          ...current,
+          credential_bundle: credentialBundle,
+          container: containerEvidence,
+        }));
+
+        const recipeContainerPath = gradingRecipeContainerPath(
+          loaded,
+          request.recipe_path,
+        );
+
+        const commandArgs = gradingExecArgs(
+          loaded,
+          lease,
+          jobId,
+          partition.valid.map((source) => source.containerPath),
+          recipeContainerPath,
+          scopeEnvFile,
+        );
+        let processInfo: LiveProcessInfo | null = null;
+        let observedStdout = '';
+        let observedContainerPgid: number | null = null;
+        const recordProgress = (): void => {
+          updateJob(loaded, jobId, (current) => ({
+            ...current,
+            progress: {
+              last_heartbeat_at: new Date().toISOString(),
+              running: partition.valid.length,
+              done: gradeDirs.length,
+              queued: Math.max(0, partition.valid.length - gradeDirs.length),
+            },
+          }));
+        };
+        const streamStdout = (chunk: string): void => {
+          observedStdout += chunk;
+          const marker = observedStdout.match(/__QUORUM_GRADING_PID=(\d+)/);
+          if (marker !== undefined && marker !== null) {
+            const candidate = Number(marker[1]);
+            if (Number.isSafeInteger(candidate) && candidate > 1) {
+              observedContainerPgid = candidate;
+              if (processInfo !== null) {
+                updateGradingProcess(
+                  loaded,
+                  jobId,
+                  processInfo,
+                  observedContainerPgid,
+                );
+              }
             }
           }
-        }
-        const current = readJob(loaded, jobId);
-        appendFileSync(current.artifacts.stdout_log, chunk);
-        const discovered = newlyCreatedGradeDirectories(
-          gradesRoot,
-          beforeGradeDirs,
-        );
-        if (discovered.length > 0) {
-          gradeDirs = [...new Set([...partition.gradeDirs, ...discovered])];
-          const dispatch = gradeDispatch(request, partition, gradeDirs);
-          updateJob(loaded, jobId, (record) => ({
-            ...record,
-            artifacts: { ...record.artifacts, grade_dirs: gradeDirs },
-            grading_dispatch: dispatch,
-          }));
-        }
-        recordProgress();
-      };
-      const streamStderr = (chunk: string): void => {
-        appendFileSync(readJob(loaded, jobId).artifacts.stderr_log, chunk);
-      };
-      const launchResult: LiveCommandResult = await launchLiveCommand({
-        command: join(loaded.config.evals.path, 'scripts/evals-container'),
-        args: commandArgs,
-        ...(commandRunner === undefined ? {} : { runner: commandRunner }),
-        onSpawn: (info) => {
-          processInfo = info;
-          updateGradingProcess(loaded, jobId, info, observedContainerPgid);
-        },
-        onStdout: streamStdout,
-        onStderr: streamStderr,
-      });
-      processInfo ??= launchResult.process;
-      updateGradingProcess(loaded, jobId, processInfo, observedContainerPgid);
+          const current = readJob(loaded, jobId);
+          appendFileSync(current.artifacts.stdout_log, chunk);
+          const discovered = newlyCreatedGradeDirectories(
+            gradesRoot,
+            beforeGradeDirs,
+          );
+          if (discovered.length > 0) {
+            gradeDirs = [...new Set([...partition.gradeDirs, ...discovered])];
+            const dispatch = gradeDispatch(request, partition, gradeDirs);
+            updateJob(loaded, jobId, (record) => ({
+              ...record,
+              artifacts: { ...record.artifacts, grade_dirs: gradeDirs },
+              grading_dispatch: dispatch,
+            }));
+          }
+          recordProgress();
+        };
+        const streamStderr = (chunk: string): void => {
+          appendFileSync(readJob(loaded, jobId).artifacts.stderr_log, chunk);
+        };
+        const launchResult: LiveCommandResult = await launchLiveCommand({
+          command: join(loaded.config.evals.path, 'scripts/evals-container'),
+          args: commandArgs,
+          ...(commandRunner === undefined ? {} : { runner: commandRunner }),
+          onSpawn: (info) => {
+            processInfo = info;
+            updateGradingProcess(loaded, jobId, info, observedContainerPgid);
+          },
+          onStdout: streamStdout,
+          onStderr: streamStderr,
+        });
+        processInfo ??= launchResult.process;
+        updateGradingProcess(loaded, jobId, processInfo, observedContainerPgid);
 
-      gradeDirs = [
-        ...new Set([
-          ...partition.gradeDirs,
-          ...newlyCreatedGradeDirectories(gradesRoot, beforeGradeDirs),
-        ]),
-      ];
-      const dispatch = gradeDispatch(request, partition, gradeDirs);
-      updateJob(loaded, jobId, (current) => ({
-        ...current,
-        artifacts: { ...current.artifacts, grade_dirs: gradeDirs },
-        grading_dispatch: dispatch,
-      }));
-      const grades = readGradeRecords(gradeDirs);
-      const current = readJob(loaded, jobId);
-      const allTerminal =
-        grades.length === gradeDirs.length && grades.length > 0;
-      if (allTerminal) {
-        const code = gradingExitCode(grades);
-        // A stop request can race with a command that has already published
-        // complete grades. Preserve those semantic results; cancellation is
-        // terminal only when the grading service actually published a
-        // cancelled grade record.
-        const cancelled = grades.some((grade) => grade.status === 'cancelled');
-        markGradingTerminal(
-          loaded,
-          jobId,
-          cancelled ? 'cancelled' : 'done',
-          cancelled ? 130 : code,
-          cancelled ? 'cancelled' : 'grading command completed',
-          gradeDirs,
+        gradeDirs = [
+          ...new Set([
+            ...partition.gradeDirs,
+            ...newlyCreatedGradeDirectories(gradesRoot, beforeGradeDirs),
+          ]),
+        ];
+        const dispatch = gradeDispatch(request, partition, gradeDirs);
+        updateJob(loaded, jobId, (current) => ({
+          ...current,
+          artifacts: { ...current.artifacts, grade_dirs: gradeDirs },
+          grading_dispatch: dispatch,
+        }));
+        const coverage = inspectGradingCoverage({
+          root: gradesRoot,
+          request,
           dispatch,
-        );
-      } else {
-        const cancelled = current.status === 'stopping';
-        const status = cancelled
-          ? 'lost'
-          : launchResult.status === 0
+          gradeDirs,
+        });
+        const current = readJob(loaded, jobId);
+        if (coverage.error !== null) {
+          const failureCode =
+            launchResult.status === null || launchResult.status === 0
+              ? 1
+              : launchResult.status;
+          markGradingTerminal(
+            loaded,
+            jobId,
+            'failed',
+            failureCode,
+            coverage.error,
+            gradeDirs,
+            dispatch,
+          );
+        } else if (coverage.complete) {
+          // The ordinary grading service freezes the selected implementation
+          // into each request immediately before checker execution. Publish
+          // provenance only after that execution evidence exists, using the
+          // canonical launcher/hash and runtime recorded there. A selector such
+          // as "gauntlet-assess" is not an implementation identity.
+          const checkers = readGradingCheckerFacts({
+            root: gradesRoot,
+            gradeDirs,
+            recipe: preflight.recipe,
+            evalsSha: preflight.refs.evals_resolved_sha,
+            gauntletSha: preflight.refs.gauntlet_built_sha,
+          });
+          writeGradingProvenance(loaded, jobId, {
+            recipe: {
+              path: request.recipe_path,
+              sha256: request.recipe_sha256,
+              name: preflight.recipe.name,
+              checks: preflight.recipe.checks,
+            },
+            sources: gradingSources(partition.valid),
+            checkers,
+            mounts: partition.mounts,
+            gradingEvidenceMount: partition.evidenceMount,
+            gradingCredentialRoot,
+          });
+          const code = gradingExitCode(coverage.records);
+          // A stop request can race with a command that has already published
+          // complete grades. Preserve those semantic results; cancellation is
+          // terminal only when the grading service actually published a
+          // cancelled grade record.
+          const cancelled = coverage.records.some(
+            (grade) => grade.status === 'cancelled',
+          );
+          markGradingTerminal(
+            loaded,
+            jobId,
+            cancelled ? 'cancelled' : 'done',
+            cancelled ? 130 : code,
+            cancelled ? 'cancelled' : 'grading command completed',
+            gradeDirs,
+            dispatch,
+          );
+        } else {
+          const cancelled = current.status === 'stopping';
+          const status = cancelled
             ? 'lost'
-            : 'failed';
-        markGradingTerminal(
+            : launchResult.status === 0
+              ? 'lost'
+              : 'failed';
+          markGradingTerminal(
+            loaded,
+            jobId,
+            status,
+            cancelled ? 130 : launchResult.status,
+            cancelled
+              ? 'cancelled signal sent but terminal grade artifact was not observed'
+              : status === 'lost'
+                ? 'grading command exited before terminal grade artifacts'
+                : `grading command exited ${launchResult.status}`,
+            gradeDirs,
+            dispatch,
+          );
+        }
+        // Repo synchronization and dependency installation are shared mutable
+        // lifecycle work. Verify the managed checkouts after the grading process
+        // has settled, just as the subject worker does; a dirty tree quarantines
+        // the job even when the child emitted a seemingly valid grade.
+        const postflightError = postflightDirtyCheck(
           loaded,
           jobId,
-          status,
-          cancelled ? 130 : launchResult.status,
-          cancelled
-            ? 'cancelled signal sent but terminal grade artifact was not observed'
-            : status === 'lost'
-              ? 'grading command exited before terminal grade artifacts'
-              : `grading command exited ${launchResult.status}`,
-          gradeDirs,
-          dispatch,
+          gradingRunner,
         );
-      }
-      // Repo synchronization and dependency installation are shared mutable
-      // lifecycle work. Verify the managed checkouts after the grading process
-      // has settled, just as the subject worker does; a dirty tree quarantines
-      // the job even when the child emitted a seemingly valid grade.
-      const postflightError = postflightDirtyCheck(
-        loaded,
-        jobId,
-        gradingRunner,
-      );
-      if (postflightError !== null) throw postflightError;
-    });
+        if (postflightError !== null) throw postflightError;
+      },
+      cleanupGradingResources,
+    );
   } catch (error: unknown) {
     const stable =
       error instanceof ApplianceError
@@ -1191,64 +1268,6 @@ export async function runGradingJob(
     workerError = stable;
   }
 
-  let cleanupFailure: unknown = null;
-  if (capturedLease !== null && capturedRunner !== null) {
-    try {
-      removeCapturedGradingContainer(capturedRunner, capturedLease);
-    } catch (error: unknown) {
-      cleanupFailure = error;
-    }
-  }
-  if (cleanupFailure === null && privateRoot !== null) {
-    try {
-      removeTree(privateRoot);
-    } catch (error: unknown) {
-      cleanupFailure = new ApplianceError(
-        'container_recreate_required',
-        'grading-cleanup',
-        `cleanup of private grading staging failed: ${errorText(error)}`,
-      );
-    }
-  }
-  if (cleanupFailure !== null) {
-    const stable =
-      cleanupFailure instanceof ApplianceError
-        ? cleanupFailure
-        : new ApplianceError(
-            'container_recreate_required',
-            'grading-cleanup',
-            errorText(cleanupFailure),
-          );
-    try {
-      updateJob(loaded, jobId, (current) => {
-        if (
-          isTerminalGradingStatus(current.status) &&
-          current.status !== 'done'
-        ) {
-          return {
-            ...current,
-            error: {
-              code: stable.code,
-              step: stable.step,
-              message: stable.message,
-            },
-          };
-        }
-        return {
-          ...current,
-          status: 'quarantined',
-          finished_at: current.finished_at ?? new Date().toISOString(),
-          result: { exit_code: 1, summary: stable.message },
-          error: {
-            code: stable.code,
-            step: stable.step,
-            message: stable.message,
-          },
-        };
-      });
-    } catch {}
-    throw stable;
-  }
   if (workerError !== null) {
     throw workerError;
   }

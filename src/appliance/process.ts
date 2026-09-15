@@ -20,7 +20,6 @@ import type {
 } from '../agents/command-runner.ts';
 import { defaultCommandRunner } from '../agents/command-runner.ts';
 import { BatchHeaderSchema } from '../contracts/batch.ts';
-import { GradeRecordSchema } from '../contracts/grading.ts';
 import { FinalVerdictSchema } from '../contracts/verdict.ts';
 import type { CredentialSelection } from '../credentials/scope.ts';
 import { envSnapshot } from '../env.ts';
@@ -43,6 +42,7 @@ import {
 } from './container.ts';
 import { ApplianceError } from './errors.ts';
 import { mkdirPrivate } from './fs.ts';
+import { inspectGradingCoverage } from './grading-results.ts';
 import { readJob, updateJob } from './jobs.ts';
 import {
   acquireLock,
@@ -57,7 +57,9 @@ import {
 } from './preflight.ts';
 import { writeProvenance } from './provenance.ts';
 import {
+  type ApplianceGradeRequest,
   GraderModelSchema,
+  type GradingDispatch,
   type JobRecord,
   type JobStatus,
   type LoadedApplianceConfig,
@@ -104,6 +106,8 @@ interface ParsedArtifacts {
   readonly batchId: string | null;
   readonly runId: string | null;
   readonly gradeDirs: readonly string[];
+  readonly gradingRequest?: ApplianceGradeRequest | null;
+  readonly gradingDispatch?: GradingDispatch | null;
 }
 
 export interface CancelOptions {
@@ -211,19 +215,14 @@ function hasTerminalArtifact(
   loaded: LoadedApplianceStateConfig,
   artifacts: ParsedArtifacts,
 ): boolean {
-  if (artifacts.gradeDirs.length > 0) {
-    return artifacts.gradeDirs.every((gradeDir) => {
-      const gradePath = join(gradeDir, 'grade.json');
-      if (!existsSync(gradePath)) return false;
-      try {
-        GradeRecordSchema.parse(
-          JSON.parse(readFileSync(gradePath, 'utf8')) as unknown,
-        );
-        return true;
-      } catch {
-        return false;
-      }
-    });
+  if (artifacts.gradingRequest !== undefined) {
+    if (artifacts.gradingRequest === null) return false;
+    return inspectGradingCoverage({
+      root: artifacts.gradingRequest.grades_root,
+      request: artifacts.gradingRequest,
+      dispatch: artifacts.gradingDispatch,
+      gradeDirs: artifacts.gradeDirs,
+    }).complete;
   }
   if (artifacts.batchId !== null) {
     const batchPath = join(
@@ -291,23 +290,16 @@ function cancellationTerminal(
   readonly exitCode: number;
   readonly summary: string;
 } | null {
-  if (
-    artifacts.gradeDirs.length > 0 &&
-    hasTerminalArtifact(loaded, artifacts)
-  ) {
-    const grades = artifacts.gradeDirs.flatMap((gradeDir) => {
-      try {
-        return [
-          GradeRecordSchema.parse(
-            JSON.parse(
-              readFileSync(join(gradeDir, 'grade.json'), 'utf8'),
-            ) as unknown,
-          ),
-        ];
-      } catch {
-        return [];
-      }
+  if (artifacts.gradingRequest !== undefined) {
+    if (artifacts.gradingRequest === null) return null;
+    const coverage = inspectGradingCoverage({
+      root: artifacts.gradingRequest.grades_root,
+      request: artifacts.gradingRequest,
+      dispatch: artifacts.gradingDispatch,
+      gradeDirs: artifacts.gradeDirs,
     });
+    if (!coverage.complete) return null;
+    const grades = coverage.records;
     if (grades.some((grade) => grade.status === 'cancelled')) {
       return { status: 'cancelled', exitCode: 130, summary: 'cancelled' };
     }
@@ -333,6 +325,12 @@ function jobArtifacts(job: JobRecord): ParsedArtifacts {
     batchId: job.artifacts.batch_id,
     runId: job.artifacts.run_id,
     gradeDirs: job.artifacts.grade_dirs ?? [],
+    ...(job.kind === 'grade'
+      ? {
+          gradingRequest: job.grading_request ?? null,
+          gradingDispatch: job.grading_dispatch ?? null,
+        }
+      : {}),
   };
 }
 

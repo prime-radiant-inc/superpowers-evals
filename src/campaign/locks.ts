@@ -62,10 +62,12 @@ import {
   writeSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
+import { z } from 'zod';
 import { loadStateConfig } from '../appliance/config.ts';
 import { envSnapshot, getEnv } from '../env.ts';
 import type { Clock } from '../scheduler/clock.ts';
 import { clockNowMs } from './host-stats.ts';
+import { createDurableMarker } from './journal.ts';
 import {
   assertHostClaimAuthority,
   type LiveSpendAuthority,
@@ -190,9 +192,22 @@ export const realHeartbeatScheduler: HeartbeatScheduler = {
   },
 };
 const CAMPAIGN_ID_FILE = 'campaign-id';
+const QUARANTINE_FILE = '.quarantine.json';
 const EMPTY_GRACE_MS = 100;
 const POLL_MS = 50;
 const OWNER_NAME_RE = /^owner-[0-9a-f-]{36}$/;
+
+const QuarantineRecordSchema = z
+  .object({
+    schema_version: z.literal(1),
+    owner_file: z.string().regex(OWNER_NAME_RE),
+    pid: z.number().int().positive(),
+    birth_ts_ms: z.number().finite(),
+    reason: z.string().min(1).max(16_384),
+    created_at_ms: z.number().finite(),
+  })
+  .strict();
+type QuarantineRecord = z.infer<typeof QuarantineRecordSchema>;
 
 /** lstat whose null means only "the beat must fail-stop / the path is not
  *  ours" — callers that use null as a FAIL-CLOSED signal. Judgment sites in
@@ -302,6 +317,96 @@ function observeOwner(lockPath: string): OwnerObservation {
     );
   }
   return { kind: 'held', file, token };
+}
+
+/** Read the owner-bound durable cleanup fence without following a marker
+ * symlink. The marker is inert unless it names the owner token being judged;
+ * a marker for any other token is corruption and therefore refuses the
+ * acquisition rather than being silently ignored. */
+function readQuarantine(
+  lockPath: string,
+  owner: LockToken,
+  ownerName: string,
+  label: string,
+): QuarantineRecord | null {
+  const path = join(lockPath, QUARANTINE_FILE);
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    throw new LockError(
+      `${label}: cannot inspect cleanup quarantine at ${path} (${code ?? 'fs error'}) — refusing to judge shared admission blind`,
+    );
+  }
+  let body: string;
+  try {
+    body = readFileSync(fd, 'utf8');
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException).code;
+    closeSync(fd);
+    throw new LockError(
+      `${label}: cleanup quarantine at ${path} is unreadable (${code ?? 'fs error'}) — refusing shared admission`,
+    );
+  }
+  closeSync(fd);
+  let parsed: QuarantineRecord;
+  try {
+    parsed = QuarantineRecordSchema.parse(JSON.parse(body));
+  } catch {
+    throw new LockError(
+      `${label}: cleanup quarantine at ${path} is malformed — refusing shared admission`,
+    );
+  }
+  if (
+    parsed.owner_file !== ownerName ||
+    parsed.pid !== owner.pid ||
+    parsed.birth_ts_ms !== owner.birth_ts_ms
+  ) {
+    throw new LockError(
+      `${label}: cleanup quarantine owner does not match the observed lease at ${lockPath} — refusing shared admission`,
+    );
+  }
+  return parsed;
+}
+
+function writeQuarantine(
+  lockPath: string,
+  ownerFile: string,
+  owner: LockToken,
+  reason: string,
+  nowMs: number,
+  label: string,
+): void {
+  const ownerName = basename(ownerFile);
+  const existing = readQuarantine(lockPath, owner, ownerName, label);
+  if (existing !== null) return;
+  const path = join(lockPath, QUARANTINE_FILE);
+  const record: QuarantineRecord = {
+    schema_version: 1,
+    owner_file: ownerName,
+    pid: owner.pid,
+    birth_ts_ms: owner.birth_ts_ms,
+    reason,
+    created_at_ms: nowMs,
+  };
+  try {
+    createDurableMarker(path, `${JSON.stringify(record)}\n`);
+  } catch (error: unknown) {
+    // An identical complete marker is an idempotent success. Any other
+    // failure remains explicit, and the owner keeps the ordinary heartbeat so
+    // the caller can report the unresolved cleanup rather than claiming a
+    // fence it did not durably publish.
+    const marker = readQuarantine(lockPath, owner, ownerName, label);
+    if (marker === null) throw error;
+  }
+  const marker = readQuarantine(lockPath, owner, ownerName, label);
+  if (marker === null) {
+    throw new LockError(
+      `${label}: cleanup quarantine did not remain published at ${path}`,
+    );
+  }
 }
 
 /** REV-2 P-3 total identity check. Returns 'live' (refuse), 'dead' (reclaim
@@ -417,6 +522,13 @@ function severAndRemove(
         `${label}: the judged owner token at ${lockPath} is no longer the regular file that was judged stale (corruption or sabotage) — severed lock state parked at ${trash}; inspect and remove it by hand`,
       );
     }
+    // A grading worker may have published an owner-bound cleanup fence after
+    // this contender judged the heartbeat stale but before the atomic rename.
+    // Re-read it on the severed inode and restore the directory intact; the
+    // next acquisition then observes the durable quarantine and refuses it.
+    if (readQuarantine(trash, guard.token, guard.ownerName, label) !== null) {
+      return restoreOrThrow(trash, lockPath, label);
+    }
   }
   if (guard.kind === 'empty') {
     // Judged owner-token-free; if an owner token landed between the
@@ -486,6 +598,10 @@ export interface LeaseHandle {
    *  land anywhere but this holder's own token; when ownership is
    *  unprovable the beat driver is cancelled and the call throws. */
   heartbeat(): void;
+  /** Publish an owner-bound durable fail-closed fence and stop the normal
+   * heartbeat. A quarantined handle deliberately cannot release its lock;
+   * the marker is the state-only operator handoff for unresolved cleanup. */
+  quarantine(reason: string): void;
   /** Sever the lease. Loud and retryable: a cleanup failure throws with the
    *  held path and the handle remains usable — `released` only becomes
    *  final once the directory is provably gone, replaced, or severed. */
@@ -655,6 +771,17 @@ export function acquireLease(args: AcquireLeaseArgs): LeaseHandle {
         );
       }
       emptySince = null;
+      const quarantine = readQuarantine(
+        lockPath,
+        owner.token,
+        basename(owner.file),
+        args.label,
+      );
+      if (quarantine !== null) {
+        throw new LockError(
+          `${args.label}: shared live-spend lease is quarantined for unresolved cleanup (${quarantine.reason}); verify the captured container has stopped before explicit repair`,
+        );
+      }
       const nowMs = clockNowMs(clock);
       const heartbeatAge = nowMs - owner.token.last_heartbeat_ts_ms;
       if (heartbeatAge <= staleAfterMs) {
@@ -771,6 +898,7 @@ function makeHandle(
 ): LeaseHandle {
   let released = false;
   let heartbeatStopped = false;
+  let quarantined = false;
   let identitiesClosed = false;
   const closeIdentity = () => {
     closeDescriptors();
@@ -930,8 +1058,46 @@ function makeHandle(
       }
       current = fresh;
     },
+    quarantine(reason: string): void {
+      if (quarantined) return;
+      if (released || heartbeatStopped) {
+        throw new LockError(
+          `${label}: cannot quarantine a released or unowned lease`,
+        );
+      }
+      if (reason.trim() === '') {
+        throw new LockError(`${label}: cleanup quarantine reason is blank`);
+      }
+      // The normal heartbeat path proves the captured directory and token
+      // through pinned descriptors before this marker is attempted. The
+      // marker itself is durable and owner-bound; the post-write checks catch
+      // a replacement that appeared during the filesystem operation.
+      handle.heartbeat();
+      writeQuarantine(
+        lockPath,
+        ownerFile,
+        current,
+        reason,
+        clockNowMs(clock),
+        label,
+      );
+      const after = releaseInspection(lockPath, acquired);
+      const token = readTokenAt(ownerFile);
+      if (after !== 'ours' || token === null || !tokenEquals(token, current)) {
+        throw new LockError(
+          `${label}: cleanup quarantine could not prove ownership after publication — refusing to fence a replacement lease`,
+        );
+      }
+      quarantined = true;
+      heartbeatStopped = true;
+      try {
+        cancelHeartbeat();
+      } catch {}
+      closeIdentity();
+    },
     release(): void {
       if (released) return;
+      if (quarantined) return;
       if (identitiesClosed) {
         released = true;
         return;

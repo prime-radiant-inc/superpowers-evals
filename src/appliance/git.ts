@@ -1,5 +1,9 @@
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { CommandResult, CommandRunner } from '../agents/command-runner.ts';
 import { ApplianceError, type ApplianceErrorCode } from './errors.ts';
+import { assertNoFollowDirChain } from './safe-fs.ts';
 
 interface ManagedRepo {
   readonly path: string;
@@ -16,6 +20,12 @@ interface RefRepo {
 interface RefCandidate {
   readonly kind: 'branch' | 'tag' | 'sha';
   readonly sha: string;
+}
+
+export interface PinnedGitFile {
+  readonly path: string;
+  readonly relativePath: string;
+  readonly blobSha: string;
 }
 
 function resultSummary(result: CommandResult): string {
@@ -69,6 +79,125 @@ function maybeRevParse(
 
 function isFullSha(ref: string): boolean {
   return /^[0-9a-fA-F]{40}$/.test(ref);
+}
+
+function gitBlobSha(bytes: Buffer): string {
+  return createHash('sha1')
+    .update(`blob ${bytes.byteLength}\0`)
+    .update(bytes)
+    .digest('hex');
+}
+
+/**
+ * Bind one executable checkout file to a specific commit. `git status` is
+ * intentionally run with ignored and untracked entries included: a file
+ * outside the commit cannot become a hidden grading dependency merely by
+ * living below the configured checkout. The returned SHA is the commit's
+ * Git blob identity, after the current no-follow bytes are checked against it.
+ */
+export function verifyPinnedGitFile(args: {
+  readonly repoPath: string;
+  readonly commit: string;
+  readonly path: string;
+  readonly label: string;
+  readonly runner: CommandRunner;
+}): PinnedGitFile {
+  if (!isFullSha(args.commit)) {
+    throw new ApplianceError(
+      'config_invalid',
+      'grading-dependencies',
+      `${args.label} cannot be pinned to a non-commit revision: ${args.commit}`,
+    );
+  }
+  const repo = resolve(args.repoPath);
+  const path = resolve(args.path);
+  const relativePath = relative(repo, path);
+  if (
+    relativePath === '' ||
+    relativePath === '..' ||
+    relativePath.startsWith(`..${sep}`) ||
+    isAbsolute(relativePath)
+  ) {
+    throw new ApplianceError(
+      'config_invalid',
+      'grading-dependencies',
+      `${args.label} is outside the pinned checkout: ${args.path}`,
+    );
+  }
+  const gitPath = relativePath.split(sep).join('/');
+  try {
+    assertNoFollowDirChain(repo, resolve(path, '..'), 'grading dependency');
+  } catch (error: unknown) {
+    throw new ApplianceError(
+      'config_invalid',
+      'grading-dependencies',
+      `${args.label} has an unsafe parent path: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
+    throw new ApplianceError(
+      'config_invalid',
+      'grading-dependencies',
+      `${args.label} must be a tracked regular file: ${args.path}`,
+    );
+  }
+  const status = git(
+    repo,
+    [
+      'status',
+      '--porcelain=v1',
+      '--ignored=matching',
+      '--untracked-files=all',
+      '--',
+      gitPath,
+    ],
+    args.runner,
+  );
+  if (status.status !== 0) {
+    throwGitError(
+      'checkout_failed',
+      `failed to inspect pinned dependency ${args.path}`,
+      status,
+    );
+  }
+  if (status.stdout.trim() !== '') {
+    throw new ApplianceError(
+      'config_invalid',
+      'grading-dependencies',
+      `${args.label} is modified, untracked, or ignored in the submitted checkout: ${args.path}`,
+    );
+  }
+  const object = `${args.commit}:${gitPath}`;
+  const type = git(repo, ['cat-file', '-t', object], args.runner);
+  if (type.status !== 0 || type.stdout.trim() !== 'blob') {
+    throw new ApplianceError(
+      'config_invalid',
+      'grading-dependencies',
+      `${args.label} is not a tracked blob in pinned evals commit ${args.commit}: ${args.path}`,
+    );
+  }
+  const committed = git(repo, ['rev-parse', '--verify', object], args.runner);
+  if (
+    committed.status !== 0 ||
+    !/^[0-9a-fA-F]{40}$/.test(committed.stdout.trim())
+  ) {
+    throw new ApplianceError(
+      'config_invalid',
+      'grading-dependencies',
+      `${args.label} has no readable blob identity in pinned evals commit ${args.commit}: ${args.path}`,
+    );
+  }
+  const bytes = readFileSync(path);
+  const blobSha = committed.stdout.trim().toLowerCase();
+  if (gitBlobSha(bytes) !== blobSha) {
+    throw new ApplianceError(
+      'config_invalid',
+      'grading-dependencies',
+      `${args.label} bytes do not match pinned evals commit ${args.commit}: ${args.path}`,
+    );
+  }
+  return { path, relativePath: gitPath, blobSha };
 }
 
 export function ensureCleanWorktree(path: string, runner: CommandRunner): void {

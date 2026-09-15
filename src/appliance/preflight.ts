@@ -45,9 +45,11 @@ import {
   fetchRepo,
   resolveSuperpowersRef,
 } from './git.ts';
+import { verifyGradingDependencies } from './grading-dependencies.ts';
 import { createJob, readJob, updateJob } from './jobs.ts';
 import { withMutationLocks } from './locks.ts';
 import { writeProvenance } from './provenance.ts';
+import { assertNoFollowDirChain } from './safe-fs.ts';
 import type {
   ApplianceCommandKind,
   ApplianceGradeRequest,
@@ -130,6 +132,7 @@ function gradingPathInside(root: string, target: string): boolean {
 function gradingRecipeFacts(
   loaded: LoadedApplianceStateConfig,
   request: ApplianceGradeRequest,
+  runner: CommandRunner,
 ): { recipe: Recipe; recipeBytes: string; rubric: Rubric | null } {
   const recipePath = resolve(request.recipe_path);
   if (!gradingPathInside(loaded.config.evals.path, recipePath)) {
@@ -139,6 +142,11 @@ function gradingRecipeFacts(
       `grading recipe is outside the pinned evals checkout: ${request.recipe_path}`,
     );
   }
+  assertNoFollowDirChain(
+    loaded.config.evals.path,
+    resolve(recipePath, '..'),
+    'grading recipe',
+  );
   const stat = lstatSync(recipePath, { throwIfNoEntry: false });
   if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
     throw new ApplianceError(
@@ -157,6 +165,13 @@ function gradingRecipeFacts(
     );
   }
   const recipe = loadRecipeBytes(recipePath, bytes.toString('utf8'));
+  verifyGradingDependencies({
+    loaded,
+    recipe,
+    recipePath,
+    evalsSha: request.evals_sha,
+    runner,
+  });
   let rubric: Rubric | null = null;
   if (recipe.rubric !== 'retained') {
     const rubricPath = resolve(recipe.rubric);
@@ -266,7 +281,7 @@ export async function preflightGradingJob(args: {
     'superpowers',
     runner,
   );
-  const facts = gradingRecipeFacts(args.loaded, args.request);
+  const facts = gradingRecipeFacts(args.loaded, args.request, runner);
   return {
     ...facts,
     refs: {

@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { costsJson, loadCostRows, renderCosts } from '../cli/costs.ts';
 import { render } from '../cli/render.ts';
@@ -10,9 +10,13 @@ import {
   renderBatch,
 } from '../cli/render-batch.ts';
 import { resolveTarget, ShowError } from '../cli/resolve-target.ts';
-import { type GradeRecord, GradeRecordSchema } from '../contracts/grading.ts';
+import type { GradeRecord } from '../contracts/grading.ts';
 import { type FinalStatus, FinalVerdictSchema } from '../contracts/verdict.ts';
 import { ApplianceError } from './errors.ts';
+import {
+  type GradingCoverage,
+  inspectGradingCoverage,
+} from './grading-results.ts';
 import { readJob } from './jobs.ts';
 import { inspectLock } from './locks.ts';
 import type {
@@ -214,39 +218,32 @@ function gradingRecords(
   const root = resolve(
     loaded.config.grading_root ?? join(loaded.config.root, 'grades'),
   );
-  const records: GradeRecord[] = [];
-  for (const rawDir of job.artifacts.grade_dirs ?? []) {
-    const dir = resolve(rawDir);
-    const rel = relative(root, dir);
-    if (
-      rel === '' ||
-      rel === '..' ||
-      rel.startsWith(`..${sep}`) ||
-      isAbsolute(rel)
-    ) {
-      throw artifactMissing(
-        'grading',
-        `grade directory escapes configured grading root: ${rawDir}`,
-      );
-    }
-    const path = join(dir, 'grade.json');
-    if (!existsSync(path)) continue;
-    try {
-      const stat = lstatSync(path);
-      if (stat.isSymbolicLink() || !stat.isFile()) {
-        throw new Error('grade.json is not a regular file');
-      }
-      records.push(
-        GradeRecordSchema.parse(JSON.parse(readFileSync(path, 'utf8'))),
-      );
-    } catch (error: unknown) {
-      throw artifactMissing(
-        'grading',
-        `${path}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+  const coverage = gradingCoverage(loaded, job, root);
+  if (coverage.error !== null) {
+    throw artifactMissing('grading', coverage.error);
   }
-  return records;
+  return [...coverage.records];
+}
+
+function gradingCoverage(
+  _loaded: LoadedApplianceStateConfig,
+  job: JobRecord,
+  root: string,
+): GradingCoverage {
+  if (job.kind !== 'grade' || job.grading_request == null) {
+    return {
+      complete: false,
+      records: [],
+      pending: [],
+      error: null,
+    };
+  }
+  return inspectGradingCoverage({
+    root,
+    request: job.grading_request,
+    dispatch: job.grading_dispatch,
+    gradeDirs: job.artifacts.grade_dirs ?? [],
+  });
 }
 
 function gradingSummary(
@@ -277,8 +274,10 @@ function gradingTerminal(
   job: JobRecord,
 ): boolean {
   if (job.kind !== 'grade') return false;
-  const dirs = job.artifacts.grade_dirs ?? [];
-  return dirs.length > 0 && gradingRecords(loaded, job).length === dirs.length;
+  const root = resolve(
+    loaded.config.grading_root ?? join(loaded.config.root, 'grades'),
+  );
+  return gradingCoverage(loaded, job, root).complete;
 }
 
 function gradingReadout(

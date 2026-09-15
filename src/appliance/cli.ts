@@ -663,6 +663,7 @@ export function createApplianceActions(
         loaded,
         request,
         requester: requester(),
+        runner: deps.commandRunner,
       });
       if (args.detach) {
         deps.spawnDetachedWorker(loaded, job.job_id);
@@ -1081,6 +1082,7 @@ export function createApplianceProgram(deps: ApplianceCliDeps = {}): Command {
                 'gauntlet',
                 commandRunner,
               ),
+              runner: commandRunner,
             });
             if (actions.grade === undefined) {
               throw new Error('grade action is unavailable');
