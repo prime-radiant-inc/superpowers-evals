@@ -524,6 +524,7 @@ function environmentForCheck(
     'QUORUM_GRADING_CREDENTIALS_DIR',
     'QUORUM_GRADING_CONTAINER',
     'QUORUM_GRADING_EVIDENCE_MANIFEST',
+    'QUORUM_GRADING_SCOPE_B64',
   ]) {
     delete environment[name];
   }
@@ -870,6 +871,23 @@ function refusal(
   publishGrade(allocation, grade, renderGrade(allocation.gradeDir, grade));
   return grade;
 }
+
+/**
+ * Publish one admission refusal using the same allocator/request freezing and
+ * terminal publication path as ordinary retained grading. Appliance workers
+ * use this for a source that cannot be normalized before a read-only mirror is
+ * available; callers must pass the already captured recipe/source facts and
+ * must not retry preparation through this helper.
+ */
+export function publishGradingRefusal(
+  allocation: GradeAllocation,
+  error: string,
+  metadata: Parameters<typeof refusal>[2] = {},
+): GradeRecord {
+  return refusal(allocation, error, metadata);
+}
+
+export const publishRetainedGradingRefusal = publishGradingRefusal;
 
 function retainedRubric(runPath: string, input: GradingInput): Rubric {
   if (input.source.mode !== 'conversation') {

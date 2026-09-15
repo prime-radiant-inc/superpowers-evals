@@ -20,9 +20,11 @@ import type {
 } from '../agents/command-runner.ts';
 import { defaultCommandRunner } from '../agents/command-runner.ts';
 import { BatchHeaderSchema } from '../contracts/batch.ts';
+import { GradeRecordSchema } from '../contracts/grading.ts';
 import { FinalVerdictSchema } from '../contracts/verdict.ts';
 import type { CredentialSelection } from '../credentials/scope.ts';
 import { envSnapshot } from '../env.ts';
+import { gradingExitCode } from '../grading/recipe.ts';
 import {
   type ParsedRunAllArgv,
   parseRunAllArgv,
@@ -32,6 +34,7 @@ import {
   type ContainerLease,
   credentialScopesEqual,
   evalsContainerPath,
+  gradingLeaseFromJob,
   leaseToJobContainerEvidence,
   liveLeaseFromJob,
   type RecordedContainerIdentity,
@@ -100,6 +103,7 @@ export interface LiveCommandResult extends CommandResult {
 interface ParsedArtifacts {
   readonly batchId: string | null;
   readonly runId: string | null;
+  readonly gradeDirs: readonly string[];
 }
 
 export interface CancelOptions {
@@ -207,6 +211,20 @@ function hasTerminalArtifact(
   loaded: LoadedApplianceStateConfig,
   artifacts: ParsedArtifacts,
 ): boolean {
+  if (artifacts.gradeDirs.length > 0) {
+    return artifacts.gradeDirs.every((gradeDir) => {
+      const gradePath = join(gradeDir, 'grade.json');
+      if (!existsSync(gradePath)) return false;
+      try {
+        GradeRecordSchema.parse(
+          JSON.parse(readFileSync(gradePath, 'utf8')) as unknown,
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }
   if (artifacts.batchId !== null) {
     const batchPath = join(
       loaded.config.container.results_root,
@@ -273,6 +291,32 @@ function cancellationTerminal(
   readonly exitCode: number;
   readonly summary: string;
 } | null {
+  if (
+    artifacts.gradeDirs.length > 0 &&
+    hasTerminalArtifact(loaded, artifacts)
+  ) {
+    const grades = artifacts.gradeDirs.flatMap((gradeDir) => {
+      try {
+        return [
+          GradeRecordSchema.parse(
+            JSON.parse(
+              readFileSync(join(gradeDir, 'grade.json'), 'utf8'),
+            ) as unknown,
+          ),
+        ];
+      } catch {
+        return [];
+      }
+    });
+    if (grades.some((grade) => grade.status === 'cancelled')) {
+      return { status: 'cancelled', exitCode: 130, summary: 'cancelled' };
+    }
+    return {
+      status: 'done',
+      exitCode: gradingExitCode(grades),
+      summary: 'grading command completed',
+    };
+  }
   if (artifacts.batchId !== null && hasTerminalArtifact(loaded, artifacts)) {
     return { status: 'cancelled', exitCode: 130, summary: 'cancelled' };
   }
@@ -288,6 +332,7 @@ function jobArtifacts(job: JobRecord): ParsedArtifacts {
   return {
     batchId: job.artifacts.batch_id,
     runId: job.artifacts.run_id,
+    gradeDirs: job.artifacts.grade_dirs ?? [],
   };
 }
 
@@ -424,8 +469,13 @@ function currentArtifacts(
   const discovered = {
     runId: discoverRunArtifact(loaded, job),
     batchId: discoverBatchArtifact(loaded, job),
+    gradeDirs: job.artifacts.grade_dirs ?? [],
   };
-  if (discovered.runId === null && discovered.batchId === null) {
+  if (
+    discovered.runId === null &&
+    discovered.batchId === null &&
+    discovered.gradeDirs.length === 0
+  ) {
     return artifacts;
   }
   return jobArtifacts(
@@ -435,6 +485,7 @@ function currentArtifacts(
         ...current.artifacts,
         run_id: discovered.runId ?? current.artifacts.run_id,
         batch_id: discovered.batchId ?? current.artifacts.batch_id,
+        grade_dirs: discovered.gradeDirs,
       },
     })),
   );
@@ -474,6 +525,7 @@ function parseArtifacts(stdout: string): ParsedArtifacts {
   return {
     batchId: batchFromArtifact ?? batchFromLine ?? null,
     runId: runFromLine ?? runFromArtifact ?? null,
+    gradeDirs: [],
   };
 }
 
@@ -482,7 +534,11 @@ function updateArtifacts(
   jobId: string,
   artifacts: ParsedArtifacts,
 ): JobRecord {
-  if (artifacts.batchId === null && artifacts.runId === null) {
+  if (
+    artifacts.batchId === null &&
+    artifacts.runId === null &&
+    artifacts.gradeDirs.length === 0
+  ) {
     return readJob(loaded, jobId);
   }
   return updateJob(loaded, jobId, (current) => ({
@@ -491,6 +547,10 @@ function updateArtifacts(
       ...current.artifacts,
       batch_id: artifacts.batchId ?? current.artifacts.batch_id,
       run_id: artifacts.runId ?? current.artifacts.run_id,
+      grade_dirs:
+        artifacts.gradeDirs.length === 0
+          ? (current.artifacts.grade_dirs ?? [])
+          : [...artifacts.gradeDirs],
     },
   }));
 }
@@ -621,6 +681,15 @@ function interruptHostProcessGroup(child: ChildProcess): void {
  * there, after inspect, with no exec.
  */
 function lifecycleIdentity(job: JobRecord): RecordedContainerIdentity | null {
+  if (job.kind === 'grade' || job.credential_scope?.kind === 'grading') {
+    try {
+      const lease = gradingLeaseFromJob(job);
+      return { name: lease.name, id: lease.id };
+    } catch (error) {
+      if (error instanceof ApplianceError) return null;
+      throw error;
+    }
+  }
   if (job.credential_scope?.kind === 'live') {
     try {
       const lease = liveLeaseFromJob(job);
@@ -1204,17 +1273,23 @@ export function spawnDetachedWorker(
 ): LiveProcessInfo {
   const processModule = new URL('./process.ts', import.meta.url).href;
   const configModule = new URL('./config.ts', import.meta.url).href;
+  const jobsModule = new URL('./jobs.ts', import.meta.url).href;
   const script = `
 const { loadStateConfig, loadCredentialConfig } = await import(${JSON.stringify(configModule)});
+const { readJob } = await import(${JSON.stringify(jobsModule)});
 const { dispatchDetachedWorker } = await import(${JSON.stringify(processModule)});
 const jobId = Bun.env.EVALS_APPLIANCE_JOB_ID;
 if (jobId === undefined) {
   throw new Error('EVALS_APPLIANCE_JOB_ID is required');
 }
-// Structural validation first, then the credential-aware loader the live
-// worker needs: a resumed job stages its own credential generation.
-loadStateConfig(Bun.env.EVALS_APPLIANCE_CONFIG);
-const loaded = loadCredentialConfig(Bun.env.EVALS_APPLIANCE_CONFIG);
+// Structural validation happens before inspecting the job. Grading jobs may
+// be deterministic and must remain runnable when the blessed bundle is gone;
+// only live kinds load credential-aware config.
+const state = loadStateConfig(Bun.env.EVALS_APPLIANCE_CONFIG);
+const stateJob = readJob(state, jobId);
+const loaded = stateJob.kind === 'grade'
+  ? state
+  : loadCredentialConfig(Bun.env.EVALS_APPLIANCE_CONFIG);
 await dispatchDetachedWorker(loaded, jobId);
 `;
   const job = readJob(loaded, jobId);
@@ -1297,11 +1372,15 @@ export interface DetachedWorkerDispatchDeps {
     loaded: LoadedApplianceConfig,
     jobId: string,
   ) => Promise<void>;
+  readonly runGradingJob?: (
+    loaded: LoadedApplianceStateConfig,
+    jobId: string,
+  ) => Promise<void>;
 }
 
 /** Selects exactly one worker implementation from the persisted job kind. */
 export async function dispatchDetachedWorker(
-  loaded: LoadedApplianceConfig,
+  loaded: LoadedApplianceStateConfig,
   jobId: string,
   deps: DetachedWorkerDispatchDeps = {},
 ): Promise<void> {
@@ -1310,8 +1389,25 @@ export async function dispatchDetachedWorker(
     throw new Error(
       'campaign invocation cannot dispatch a generic worker; use campaign run',
     );
+  if (job.kind === 'grade') {
+    const worker =
+      deps.runGradingJob ??
+      (async (state: LoadedApplianceStateConfig, id: string) => {
+        const module = await import('./grading.ts');
+        await module.runGradingJob(state, id);
+      });
+    await worker(loaded, jobId);
+    return;
+  }
+  if (!('bundle' in loaded)) {
+    throw new ApplianceError(
+      'config_invalid',
+      'dispatch',
+      `live ${job.kind} job requires credential-aware appliance config`,
+    );
+  }
   const worker = deps.runWorker ?? runWorker;
-  await worker(loaded, jobId);
+  await worker(loaded as LoadedApplianceConfig, jobId);
 }
 
 export function detachedWorkerEnv(

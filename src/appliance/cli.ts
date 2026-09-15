@@ -35,6 +35,12 @@ import {
 import { doctorPayload } from './doctor.ts';
 import { ApplianceError, toErrorJson } from './errors.ts';
 import { currentCheckoutSha } from './git.ts';
+import {
+  type ApplianceGradeRequest,
+  buildGradingRequest,
+  runGradingJob,
+  submitGradingJob,
+} from './grading.ts';
 import { importBundle } from './import.ts';
 import { createJob, readJob } from './jobs.ts';
 import { prepare } from './preflight.ts';
@@ -78,6 +84,12 @@ export interface RunCommandArgs extends PrepareCommandArgs {
 export interface RunAllCommandArgs extends PrepareCommandArgs {
   readonly detach: boolean;
   readonly quorumArgs: readonly string[];
+}
+
+export interface GradeCommandArgs extends BaseCommandArgs {
+  readonly detach: boolean;
+  readonly runPaths: readonly string[];
+  readonly recipePath: string;
 }
 
 export interface IdCommandArgs extends BaseCommandArgs {
@@ -136,6 +148,10 @@ export interface ApplianceActions {
     args: RunAllCommandArgs,
     request: LiveCredentialRequest,
   ) => ApplianceActionResult | Promise<ApplianceActionResult>;
+  readonly grade?: (
+    args: GradeCommandArgs,
+    request: ApplianceGradeRequest,
+  ) => ApplianceActionResult | Promise<ApplianceActionResult>;
   readonly status: (
     args: IdCommandArgs,
   ) => ApplianceActionResult | Promise<ApplianceActionResult>;
@@ -163,6 +179,10 @@ export interface ApplianceCliDeps {
   readonly stdout?: (text: string) => void;
   readonly stderr?: (text: string) => void;
   readonly setExitCode?: (code: number) => void;
+  // The checkout pin reads use the same subprocess seam as the production
+  // actions. Tests can therefore build a grade request without requiring
+  // either checkout to be a live repository.
+  readonly commandRunner?: CommandRunner;
   // Argument validation only needs the structural config; the credential
   // bundle is never consulted at this layer.
   readonly loadConfig?: () => LoadedApplianceStateConfig;
@@ -637,6 +657,20 @@ export function createApplianceActions(
         request,
       });
     },
+    grade: async (args, request) => {
+      const loaded = deps.loadStateConfig({ ensureState: true });
+      const job = await submitGradingJob({
+        loaded,
+        request,
+        requester: requester(),
+      });
+      if (args.detach) {
+        deps.spawnDetachedWorker(loaded, job.job_id);
+      } else {
+        await runGradingJob(loaded, job.job_id, deps.commandRunner);
+      }
+      return readJob(loaded, job.job_id);
+    },
     status: async (args) => {
       const loaded = deps.loadStateConfig();
       if (readJob(loaded, args.id).kind === 'campaign-run')
@@ -742,6 +776,7 @@ async function handleAction(
   action: () => ApplianceActionResult | Promise<ApplianceActionResult>,
   resultFailed?: (value: unknown) => boolean,
   renderHuman?: (value: unknown) => string,
+  resultExitCode?: (value: unknown) => number | null,
 ): Promise<void> {
   try {
     const value = await action();
@@ -750,6 +785,12 @@ async function handleAction(
       // command did not succeed — ok:false and a nonzero exit.
       deps.stdout(renderResult({ ...(value as object), ok: false }, args.json));
       deps.setExitCode(1);
+      return;
+    }
+    const exitCode = resultExitCode?.(value) ?? null;
+    if (exitCode !== null && exitCode !== 0) {
+      deps.stdout(renderResult({ ...(value as object), ok: false }, args.json));
+      deps.setExitCode(exitCode);
       return;
     }
     deps.stdout(renderResult(value, args.json, renderHuman));
@@ -820,6 +861,24 @@ function pruneApplyFailed(value: unknown): boolean {
   );
 }
 
+function gradingResultExitCode(value: unknown): number | null {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('kind' in value) ||
+    value.kind !== 'grade' ||
+    !('result' in value) ||
+    typeof value.result !== 'object' ||
+    value.result === null ||
+    !('exit_code' in value.result) ||
+    typeof value.result.exit_code !== 'number' ||
+    !Number.isInteger(value.result.exit_code)
+  ) {
+    return null;
+  }
+  return value.result.exit_code;
+}
+
 // Commander keeps only the LAST value of a repeated option. Collecting every
 // occurrence is what makes a duplicate selection flag visible instead of
 // silently resolved. (Option state persists across parses on one Command
@@ -869,6 +928,7 @@ export function createApplianceProgram(deps: ApplianceCliDeps = {}): Command {
         process.exitCode = code;
       }),
   };
+  const commandRunner = deps.commandRunner ?? defaultCommandRunner;
   const actions = mergedActions(deps.actions);
   const loadConfigForValidation = deps.loadConfig ?? (() => loadStateConfig());
   const program = new Command();
@@ -986,6 +1046,51 @@ export function createApplianceProgram(deps: ApplianceCliDeps = {}): Command {
           );
           return actions.runAll(args, liveCredentialRequest(loaded, selection));
         });
+      },
+    );
+
+  program
+    .command('grade')
+    .argument('<run-paths...>', 'retained run paths to grade')
+    .requiredOption('--grader <recipe-path>', 'grading recipe path')
+    .option('--json', 'emit JSON')
+    .option('--detach', 'run in a detached appliance worker')
+    .action(
+      (runPaths: string[], options: JsonDetachOptions & { grader: string }) => {
+        const args = {
+          ...commandDetachOptions(options),
+          runPaths,
+          recipePath: options.grader,
+        };
+        return handleAction(
+          args,
+          resolvedDeps,
+          () => {
+            const loaded = loadConfigForValidation();
+            const request = buildGradingRequest({
+              loaded,
+              runPaths: args.runPaths,
+              recipePath: args.recipePath,
+              evalsSha: currentCheckoutSha(
+                loaded.config.evals.path,
+                'evals',
+                commandRunner,
+              ),
+              gauntletSha: currentCheckoutSha(
+                loaded.config.gauntlet.path,
+                'gauntlet',
+                commandRunner,
+              ),
+            });
+            if (actions.grade === undefined) {
+              throw new Error('grade action is unavailable');
+            }
+            return actions.grade(args, request);
+          },
+          undefined,
+          undefined,
+          gradingResultExitCode,
+        );
       },
     );
 

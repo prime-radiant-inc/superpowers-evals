@@ -1,14 +1,22 @@
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   type CommandResult,
   type CommandRunner,
   defaultCommandRunner,
 } from '../agents/command-runner.ts';
+import type { Recipe, Rubric } from '../contracts/grading.ts';
 import {
   type CredentialSelection,
   EMPTY_CREDENTIAL_SCOPE,
   type LiveCredentialScope,
 } from '../credentials/scope.ts';
+import {
+  loadRecipeBytes,
+  parseRubric,
+  validateAssignments,
+} from '../grading/recipe.ts';
 import {
   activeSupervisorExecEnvFile,
   buildContainer,
@@ -31,6 +39,7 @@ import { ApplianceError } from './errors.ts';
 import { writePrivateText } from './fs.ts';
 import {
   checkoutDetached,
+  currentCheckoutSha,
   ensureCleanWorktree,
   fastForwardManagedRepo,
   fetchRepo,
@@ -41,6 +50,7 @@ import { withMutationLocks } from './locks.ts';
 import { writeProvenance } from './provenance.ts';
 import type {
   ApplianceCommandKind,
+  ApplianceGradeRequest,
   JobContainerEvidence,
   JobRecord,
   JobStatus,
@@ -98,6 +108,176 @@ export interface LivePreflightResult {
   readonly evidence: PreflightResult;
   readonly lease: ContainerLease;
   readonly supervisorExecEnvFile: string;
+}
+
+export interface GradingPreflightResult {
+  readonly refs: RefSnapshot;
+  readonly recipe: Recipe;
+  readonly recipeBytes: string;
+  readonly rubric: Rubric | null;
+}
+
+function gradingPathInside(root: string, target: string): boolean {
+  const rel = relative(resolve(root), resolve(target));
+  return (
+    rel !== '' &&
+    rel !== '..' &&
+    !rel.startsWith(`..${sep}`) &&
+    !isAbsolute(rel)
+  );
+}
+
+function gradingRecipeFacts(
+  loaded: LoadedApplianceStateConfig,
+  request: ApplianceGradeRequest,
+): { recipe: Recipe; recipeBytes: string; rubric: Rubric | null } {
+  const recipePath = resolve(request.recipe_path);
+  if (!gradingPathInside(loaded.config.evals.path, recipePath)) {
+    throw new ApplianceError(
+      'config_invalid',
+      'preflight',
+      `grading recipe is outside the pinned evals checkout: ${request.recipe_path}`,
+    );
+  }
+  const stat = lstatSync(recipePath, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
+    throw new ApplianceError(
+      'config_invalid',
+      'preflight',
+      `grading recipe is not a regular file: ${recipePath}`,
+    );
+  }
+  const bytes = readFileSync(recipePath);
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  if (digest !== request.recipe_sha256) {
+    throw new ApplianceError(
+      'config_invalid',
+      'preflight',
+      `grading recipe changed after submission: expected ${request.recipe_sha256}, got ${digest}`,
+    );
+  }
+  const recipe = loadRecipeBytes(recipePath, bytes.toString('utf8'));
+  let rubric: Rubric | null = null;
+  if (recipe.rubric !== 'retained') {
+    const rubricPath = resolve(recipe.rubric);
+    if (!gradingPathInside(loaded.config.evals.path, rubricPath)) {
+      throw new ApplianceError(
+        'config_invalid',
+        'preflight',
+        `grading rubric is outside the pinned evals checkout: ${rubricPath}`,
+      );
+    }
+    rubric = parseRubric(readFileSync(rubricPath, 'utf8'));
+    validateAssignments(recipe, rubric);
+  }
+  for (const check of recipe.checks) {
+    if (check.checker === 'gauntlet-assess') continue;
+    const checkerPath = resolve(check.checker);
+    const checkerStat = lstatSync(checkerPath, { throwIfNoEntry: false });
+    if (
+      !gradingPathInside(loaded.config.evals.path, checkerPath) ||
+      checkerStat === undefined ||
+      checkerStat.isSymbolicLink() ||
+      !checkerStat.isFile() ||
+      (checkerStat.mode & 0o111) === 0
+    ) {
+      throw new ApplianceError(
+        'config_invalid',
+        'preflight',
+        `grading checker ${check.id} is not an executable under the pinned evals checkout: ${checkerPath}`,
+      );
+    }
+  }
+  return { recipe, recipeBytes: bytes.toString('utf8'), rubric };
+}
+
+/** Synchronize managed code and revalidate a frozen grading request. */
+export async function preflightGradingJob(args: {
+  loaded: LoadedApplianceStateConfig;
+  jobId: string;
+  request: ApplianceGradeRequest;
+  runner?: CommandRunner;
+}): Promise<GradingPreflightResult> {
+  const runner = args.runner ?? defaultCommandRunner;
+  const job = readJob(args.loaded, args.jobId);
+  if (job.kind !== 'grade') {
+    throw new ApplianceError(
+      'config_invalid',
+      'preflight',
+      `job ${args.jobId} is not a grading job`,
+    );
+  }
+  updateJob(args.loaded, args.jobId, (current) => ({
+    ...current,
+    status: current.status === 'queued' ? 'preflighting' : current.status,
+    error: null,
+  }));
+  for (const path of repos(args.loaded)) ensureCleanWorktree(path, runner);
+  fetchRepo(
+    args.loaded.config.evals.path,
+    args.loaded.config.evals.remote,
+    runner,
+  );
+  fetchRepo(
+    args.loaded.config.superpowers.path,
+    args.loaded.config.superpowers.remote,
+    runner,
+  );
+  fetchRepo(
+    args.loaded.config.gauntlet.path,
+    args.loaded.config.gauntlet.remote,
+    runner,
+  );
+  const evalsSha = fastForwardManagedRepo(
+    {
+      path: args.loaded.config.evals.path,
+      remote: args.loaded.config.evals.remote,
+      ref: args.loaded.config.evals.ref,
+      label: 'evals',
+    },
+    runner,
+  );
+  if (evalsSha.toLowerCase() !== args.request.evals_sha.toLowerCase()) {
+    throw new ApplianceError(
+      'config_invalid',
+      'preflight',
+      `grading job ${args.jobId} is pinned to evals ${args.request.evals_sha}, but sync resolved ${evalsSha}`,
+    );
+  }
+  installEvalsDeps(args.loaded.config.evals.path, runner);
+  const gauntletSha = fastForwardManagedRepo(
+    {
+      path: args.loaded.config.gauntlet.path,
+      remote: args.loaded.config.gauntlet.remote,
+      ref: args.loaded.config.gauntlet.ref,
+      label: 'gauntlet',
+    },
+    runner,
+  );
+  if (gauntletSha.toLowerCase() !== args.request.gauntlet_sha.toLowerCase()) {
+    throw new ApplianceError(
+      'config_invalid',
+      'preflight',
+      `grading job ${args.jobId} is pinned to gauntlet ${args.request.gauntlet_sha}, but sync resolved ${gauntletSha}`,
+    );
+  }
+  const superpowersSha = currentCheckoutSha(
+    args.loaded.config.superpowers.path,
+    'superpowers',
+    runner,
+  );
+  const facts = gradingRecipeFacts(args.loaded, args.request);
+  return {
+    ...facts,
+    refs: {
+      superpowers_requested_ref: job.request.superpowers_ref,
+      superpowers_resolved_sha: superpowersSha,
+      evals_ref: args.loaded.config.evals.ref,
+      evals_resolved_sha: evalsSha,
+      gauntlet_ref: args.loaded.config.gauntlet.ref,
+      gauntlet_built_sha: gauntletSha,
+    },
+  };
 }
 
 function repos(loaded: LoadedApplianceStateConfig) {

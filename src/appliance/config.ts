@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { getEnv } from '../env.ts';
 import {
   assertCredentialBundleBoundary,
@@ -38,6 +38,43 @@ function configError(error: unknown): ApplianceError {
   return new ApplianceError('config_invalid', 'config', message);
 }
 
+function overlaps(left: string, right: string): boolean {
+  const a = resolve(left);
+  const b = resolve(right);
+  return a === b || a.startsWith(`${b}${sep}`) || b.startsWith(`${a}${sep}`);
+}
+
+function gradingRootForConfig(
+  config: ReturnType<typeof ApplianceConfigSchema.parse>,
+): string {
+  const root = resolve(config.root);
+  const gradingRoot = resolve(config.grading_root ?? join(root, 'grades'));
+  const withinRoot = relative(root, gradingRoot);
+  if (
+    withinRoot === '' ||
+    withinRoot.startsWith(`..${sep}`) ||
+    withinRoot === '..'
+  ) {
+    throw new Error(
+      `grading_root must be a child of configured root: ${gradingRoot}`,
+    );
+  }
+  // A missing grade root is allowed for read-only status/cancel and is
+  // created by the submitting worker. Existing components still need the
+  // same no-follow boundary as state namespaces.
+  assertNoFollowDirChain(root, gradingRoot, 'grading_root');
+  for (const [label, target] of [
+    ['results root', config.container.results_root],
+    ['credential state', join(root, 'state')],
+    ['credential bundle', config.credential_bundle.path],
+  ] as const) {
+    if (overlaps(gradingRoot, target)) {
+      throw new Error(`grading_root overlaps ${label}: ${gradingRoot}`);
+    }
+  }
+  return gradingRoot;
+}
+
 /**
  * Load the STRUCTURAL appliance config: parse and validate the config file,
  * require the appliance root, and derive the state namespace paths. Never
@@ -61,13 +98,18 @@ export function loadStateConfig(
     );
     if (body === null)
       throw new Error(`appliance config missing: ${resolvedConfigPath}`);
-    const config = ApplianceConfigSchema.parse(JSON.parse(body));
+    const parsedConfig = ApplianceConfigSchema.parse(JSON.parse(body));
 
     // The configured root and the state namespace are no-follow boundaries
     // for READS too: status/show/costs/cancel resolve records through these
     // paths, so even the read-only loader must refuse a symlinked component
     // that would let them consume redirected records.
-    assertRealDirNoFollow(config.root, 'configured root');
+    assertRealDirNoFollow(parsedConfig.root, 'configured root');
+
+    const config = {
+      ...parsedConfig,
+      grading_root: gradingRootForConfig(parsedConfig),
+    };
 
     const stateRoot = join(config.root, 'state');
     const paths = {

@@ -154,6 +154,53 @@ export type GradingCredentialScope = z.infer<
   typeof GradingCredentialScopeSchema
 >;
 
+/** Frozen, non-secret authority for one unattended retained grading job. */
+export const ApplianceGradeRequestSchema = z
+  .object({
+    run_paths: z.array(z.string().min(1)).min(1),
+    recipe_path: z.string().min(1),
+    recipe_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    evals_sha: z.string().regex(/^[a-f0-9]{40}$/),
+    gauntlet_sha: z.string().regex(/^[a-f0-9]{40}$/),
+    grades_root: z.string().min(1),
+    scope: GradingCredentialScopeSchema,
+  })
+  .strict()
+  .superRefine((request, ctx) => {
+    const unique = new Set(request.run_paths);
+    if (unique.size !== request.run_paths.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['run_paths'],
+        message: 'grading request cannot select a retained run more than once',
+      });
+    }
+    if (!request.recipe_path.startsWith('/')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['recipe_path'],
+        message: 'grading recipe path must be absolute',
+      });
+    }
+    if (!request.grades_root.startsWith('/')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['grades_root'],
+        message: 'grading output root must be absolute',
+      });
+    }
+    request.run_paths.forEach((path, index) => {
+      if (!path.startsWith('/')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['run_paths', index],
+          message: 'retained run paths must be absolute',
+        });
+      }
+    });
+  });
+export type ApplianceGradeRequest = z.infer<typeof ApplianceGradeRequestSchema>;
+
 export const GradingMountsSchema = z
   .object({
     inputHostRoot: z.string().min(1),
@@ -267,6 +314,7 @@ export const ApplianceConfigSchema = z.object({
     name: z.string(),
     results_root: z.string(),
   }),
+  grading_root: z.string().optional(),
   live_spend_lock: z.string().optional(),
 });
 export type ApplianceConfig = z.infer<typeof ApplianceConfigSchema>;
@@ -298,6 +346,7 @@ export const ApplianceCommandKindSchema = z.enum([
   'prepare',
   'run',
   'run-all',
+  'grade',
   'import',
   'prune',
   'campaign-run',
@@ -354,6 +403,16 @@ export const RefSnapshotSchema = z.object({
 });
 export type RefSnapshot = z.infer<typeof RefSnapshotSchema>;
 
+export const GradingDispatchSchema = z
+  .object({
+    requested_run_paths: z.array(z.string()),
+    container_run_paths: z.array(z.string()),
+    refused_run_paths: z.array(z.string()),
+    grade_dirs: z.array(z.string()),
+  })
+  .strict();
+export type GradingDispatch = z.infer<typeof GradingDispatchSchema>;
+
 const JobCredentialBundleSchema = z.object({
   name: z.literal('blessed'),
   bundle_id: z.string(),
@@ -364,6 +423,10 @@ const JobContainerSchema = z.object({
   id: z.string().nullable(),
   image_id: z.string().nullable(),
   mount_signature: z.string(),
+  // Task 9 records the public mount roots needed to recover a grading lease;
+  // the credential root itself remains runtime-only.
+  grading_mounts: GradingMountsSchema.nullable().optional(),
+  grading_evidence_mount: GradingEvidenceMountSchema.nullable().optional(),
 });
 
 // The durable container evidence a job carries: snake-case, and nullable in
@@ -378,6 +441,8 @@ export interface JobContainerEvidence {
   readonly id: string | null;
   readonly image_id: string | null;
   readonly mount_signature: string;
+  readonly grading_mounts?: GradingMounts | null | undefined;
+  readonly grading_evidence_mount?: GradingEvidenceMount | null | undefined;
 }
 
 // A signalable process group id: `kill -0/-INT -- -PGID` targets the whole
@@ -433,6 +498,8 @@ export const JobRecordSchema = z.object({
   credential_selection: CredentialSelectionSchema.nullable().default(null),
   credential_scope: CredentialScopeSchema.nullable().default(null),
   credential_scope_source_evals_sha: z.string().nullable().default(null),
+  grading_request: ApplianceGradeRequestSchema.nullable().optional(),
+  grading_dispatch: GradingDispatchSchema.nullable().optional(),
   campaign: JobCampaignSchema.nullable().default(null),
   refs: RefSnapshotSchema.nullable(),
   credential_bundle: JobCredentialBundleSchema.nullable(),
@@ -441,6 +508,7 @@ export const JobRecordSchema = z.object({
   artifacts: z.object({
     run_id: z.string().nullable(),
     batch_id: z.string().nullable(),
+    grade_dirs: z.array(z.string()).optional(),
     stdout_log: z.string(),
     stderr_log: z.string(),
     provenance: z.string(),

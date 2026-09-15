@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { costsJson, loadCostRows, renderCosts } from '../cli/costs.ts';
 import { render } from '../cli/render.ts';
@@ -10,6 +10,7 @@ import {
   renderBatch,
 } from '../cli/render-batch.ts';
 import { resolveTarget, ShowError } from '../cli/resolve-target.ts';
+import { type GradeRecord, GradeRecordSchema } from '../contracts/grading.ts';
 import { type FinalStatus, FinalVerdictSchema } from '../contracts/verdict.ts';
 import { ApplianceError } from './errors.ts';
 import { readJob } from './jobs.ts';
@@ -40,7 +41,20 @@ export interface RunSummary {
   readonly final_reason: string;
 }
 
-export type StatusSummary = BatchSummary | RunSummary | null;
+export interface GradingSummary {
+  readonly pass: number;
+  readonly fail: number;
+  readonly indeterminate: number;
+  readonly refused: number;
+  readonly cancelled: number;
+  readonly exit_code: number | null;
+}
+
+type MutableGradingSummary = {
+  -readonly [K in keyof GradingSummary]: GradingSummary[K];
+};
+
+export type StatusSummary = BatchSummary | RunSummary | GradingSummary | null;
 
 export interface StatusPayload {
   readonly id: string;
@@ -56,6 +70,7 @@ export interface JobStatusPayload {
   readonly status: JobStatus;
   readonly run_id: string | null;
   readonly batch_id: string | null;
+  readonly grade_dirs?: readonly string[];
   // Present only for imported runs, so a reader can never mistake one for
   // something this appliance executed.
   readonly origin?: Origin;
@@ -184,8 +199,146 @@ function jobPayload(job: JobRecord | null): JobStatusPayload | null {
     status: job.status,
     run_id: job.artifacts.run_id,
     batch_id: job.artifacts.batch_id,
+    ...(job.kind === 'grade'
+      ? { grade_dirs: [...(job.artifacts.grade_dirs ?? [])] }
+      : {}),
     ...(job.origin === undefined ? {} : { origin: job.origin }),
   };
+}
+
+function gradingRecords(
+  loaded: LoadedApplianceStateConfig,
+  job: JobRecord,
+): GradeRecord[] {
+  if (job.kind !== 'grade') return [];
+  const root = resolve(
+    loaded.config.grading_root ?? join(loaded.config.root, 'grades'),
+  );
+  const records: GradeRecord[] = [];
+  for (const rawDir of job.artifacts.grade_dirs ?? []) {
+    const dir = resolve(rawDir);
+    const rel = relative(root, dir);
+    if (
+      rel === '' ||
+      rel === '..' ||
+      rel.startsWith(`..${sep}`) ||
+      isAbsolute(rel)
+    ) {
+      throw artifactMissing(
+        'grading',
+        `grade directory escapes configured grading root: ${rawDir}`,
+      );
+    }
+    const path = join(dir, 'grade.json');
+    if (!existsSync(path)) continue;
+    try {
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new Error('grade.json is not a regular file');
+      }
+      records.push(
+        GradeRecordSchema.parse(JSON.parse(readFileSync(path, 'utf8'))),
+      );
+    } catch (error: unknown) {
+      throw artifactMissing(
+        'grading',
+        `${path}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return records;
+}
+
+function gradingSummary(
+  loaded: LoadedApplianceStateConfig,
+  job: JobRecord,
+): GradingSummary | null {
+  if (job.kind !== 'grade') return null;
+  const summary: MutableGradingSummary = {
+    pass: 0,
+    fail: 0,
+    indeterminate: 0,
+    refused: 0,
+    cancelled: 0,
+    exit_code: job.result.exit_code,
+  };
+  for (const grade of gradingRecords(loaded, job)) {
+    if (grade.status === 'refused') summary.refused += 1;
+    else if (grade.status === 'cancelled') summary.cancelled += 1;
+    else if (grade.summary === 'pass') summary.pass += 1;
+    else if (grade.summary === 'fail') summary.fail += 1;
+    else summary.indeterminate += 1;
+  }
+  return summary;
+}
+
+function gradingTerminal(
+  loaded: LoadedApplianceStateConfig,
+  job: JobRecord,
+): boolean {
+  if (job.kind !== 'grade') return false;
+  const dirs = job.artifacts.grade_dirs ?? [];
+  return dirs.length > 0 && gradingRecords(loaded, job).length === dirs.length;
+}
+
+function gradingReadout(
+  loaded: LoadedApplianceStateConfig,
+  job: JobRecord,
+): {
+  readonly job_id: string;
+  readonly kind: 'grade';
+  readonly status: JobStatus;
+  readonly result: JobRecord['result'];
+  readonly requested_run_paths: readonly string[];
+  readonly container_run_paths: readonly string[];
+  readonly refused_run_paths: readonly string[];
+  readonly grade_dirs: readonly string[];
+  readonly grades: readonly GradeRecord[];
+} {
+  if (job.kind !== 'grade') {
+    throw new Error('grading readout requires a grading job');
+  }
+  const request = job.grading_request;
+  const dispatch = job.grading_dispatch;
+  const gradeDirs = [...(job.artifacts.grade_dirs ?? [])];
+  return {
+    job_id: job.job_id,
+    kind: 'grade',
+    status: effectiveJobStatus(loaded, job, gradingTerminal(loaded, job)),
+    result: job.result,
+    requested_run_paths: [
+      ...(dispatch?.requested_run_paths ?? request?.run_paths ?? []),
+    ],
+    container_run_paths: [...(dispatch?.container_run_paths ?? [])],
+    refused_run_paths: [...(dispatch?.refused_run_paths ?? [])],
+    grade_dirs: gradeDirs,
+    grades: gradingRecords(loaded, job),
+  };
+}
+
+function renderGradingReadout(
+  readout: ReturnType<typeof gradingReadout>,
+): string {
+  const lines = [
+    `grading job ${readout.job_id}`,
+    `status      ${readout.status}`,
+    `exit code   ${readout.result.exit_code ?? 'unknown'}`,
+    `requested   ${readout.requested_run_paths.length}`,
+    `dispatched  ${readout.container_run_paths.length}`,
+    `refused     ${readout.refused_run_paths.length}`,
+    'grades',
+  ];
+  if (readout.grades.length === 0) {
+    lines.push('  none');
+  } else {
+    for (const grade of readout.grades) {
+      lines.push(
+        `  ${grade.grade_id}  ${grade.status}  ${grade.summary}  ${grade.source?.path ?? grade.source_path}`,
+      );
+      if (grade.error !== null) lines.push(`    error: ${grade.error}`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 function artifactPayload(target: Target): ArtifactPayload | null {
@@ -302,6 +455,10 @@ function resolveSummaryTarget(
   id: string,
 ): Target {
   const resultsRoot = loaded.config.container.results_root;
+  const gradeJob = matchingArtifactJob(loaded, id);
+  if (gradeJob?.kind === 'grade') {
+    return { kind: 'job', job: gradeJob };
+  }
   if (id.startsWith('job-')) {
     return resolveJobArtifact(loaded, id);
   }
@@ -447,12 +604,15 @@ export function statusPayload(
 ): StatusPayload {
   const target = resolveSummaryTarget(loaded, id);
   if (target.kind === 'job') {
-    const status = effectiveJobStatus(loaded, target.job, false);
+    const terminal =
+      target.job.kind === 'grade' ? gradingTerminal(loaded, target.job) : false;
+    const status = effectiveJobStatus(loaded, target.job, terminal);
     return {
       id,
       status,
       appliance_failed: applianceFailed(status),
-      summary: null,
+      summary:
+        target.job.kind === 'grade' ? gradingSummary(loaded, target.job) : null,
       job: jobPayload(target.job),
       artifact: null,
     };
@@ -505,6 +665,10 @@ export function showPayload(
 ): string | unknown {
   const target = resolveSummaryTarget(loaded, id);
   if (target.kind === 'job') {
+    if (target.job.kind === 'grade') {
+      const readout = gradingReadout(loaded, target.job);
+      return json ? readout : renderGradingReadout(readout);
+    }
     throw artifactMissing('artifact', `${id} has no run or batch artifact`);
   }
   if (target.kind === 'batch') {
@@ -532,6 +696,44 @@ export function costsPayload(
 ): string | unknown {
   const target = resolveSummaryTarget(loaded, id);
   if (target.kind === 'job') {
+    if (target.job.kind === 'grade') {
+      const readout = gradingReadout(loaded, target.job);
+      let known = 0;
+      let priced = 0;
+      let unpriced = 0;
+      for (const grade of readout.grades) {
+        for (const check of grade.checks) {
+          const estimate = check.usage.value?.est_cost_usd ?? null;
+          if (estimate === null || !check.usage.complete) {
+            unpriced += 1;
+          } else {
+            priced += 1;
+            known += estimate;
+          }
+        }
+      }
+      const payload = {
+        kind: 'grading' as const,
+        job_id: readout.job_id,
+        status: readout.status,
+        exit_code: readout.result.exit_code,
+        grade_dirs: readout.grade_dirs,
+        grades: readout.grades,
+        aggregate: {
+          grading_cost_usd: priced > 0 ? known : null,
+          priced,
+          unpriced,
+        },
+      };
+      if (json) return payload;
+      return `${[
+        `grading costs ${readout.job_id}`,
+        `status      ${readout.status}`,
+        `exit code   ${readout.result.exit_code ?? 'unknown'}`,
+        `known spend ${priced > 0 ? `$${known.toFixed(6)}` : 'unknown'}`,
+        `checks      ${priced + unpriced}`,
+      ].join('\n')}\n`;
+    }
     throw artifactMissing('artifact', `${id} has no run or batch artifact`);
   }
   try {

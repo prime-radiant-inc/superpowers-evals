@@ -1,6 +1,9 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import type { GradingCredentialScope } from '../appliance/types.ts';
+import {
+  type GradingCredentialScope,
+  GradingCredentialScopeSchema,
+} from '../appliance/types.ts';
 import { GradeRecordSchema } from '../contracts/grading.ts';
 import { getEnv } from '../env.ts';
 import { listGradeHistory } from '../grading/history.ts';
@@ -52,15 +55,21 @@ function gradingContainerOptions(): {
     readonly manifestPath: string;
   };
   readonly gradingCredentialsDir?: string;
+  readonly gradingCredentialScope?: GradingCredentialScope;
 } {
   const marker = getEnv('QUORUM_GRADING_CONTAINER');
   const manifest = getEnv('QUORUM_GRADING_EVIDENCE_MANIFEST');
   const credentials = getEnv('QUORUM_GRADING_CREDENTIALS_DIR');
+  const scopeTransport = getEnv('QUORUM_GRADING_SCOPE_B64');
   if (marker !== undefined && marker !== '1') {
     throw new Error('invalid QUORUM_GRADING_CONTAINER marker');
   }
   if (marker === undefined) {
-    if (manifest !== undefined || credentials !== undefined) {
+    if (
+      manifest !== undefined ||
+      credentials !== undefined ||
+      scopeTransport !== undefined
+    ) {
       throw new Error(
         'grading container controls require QUORUM_GRADING_CONTAINER=1',
       );
@@ -72,9 +81,25 @@ function gradingContainerOptions(): {
       'grading container mode requires QUORUM_GRADING_EVIDENCE_MANIFEST',
     );
   }
+  if (scopeTransport === undefined || scopeTransport === '') {
+    throw new Error('grading container mode requires QUORUM_GRADING_SCOPE_B64');
+  }
+  let gradingCredentialScope: GradingCredentialScope;
+  try {
+    gradingCredentialScope = GradingCredentialScopeSchema.parse(
+      JSON.parse(Buffer.from(scopeTransport, 'base64').toString('utf8')),
+    );
+  } catch (error: unknown) {
+    throw new Error(
+      `invalid QUORUM_GRADING_SCOPE_B64: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
   return {
     gradingContainer: true,
     gradingEvidence: { root: dirname(manifest), manifestPath: manifest },
+    gradingCredentialScope,
     ...(credentials === undefined
       ? {}
       : { gradingCredentialsDir: credentials }),
@@ -128,6 +153,16 @@ export async function gradeCommand(
   process.once('SIGTERM', interrupt);
   try {
     const container = gradingContainerOptions();
+    if (
+      container.gradingCredentialScope !== undefined &&
+      options.gradingCredentialScope !== undefined &&
+      JSON.stringify(container.gradingCredentialScope) !==
+        JSON.stringify(options.gradingCredentialScope)
+    ) {
+      throw new Error(
+        'grading credential scope conflicts with QUORUM_GRADING_SCOPE_B64',
+      );
+    }
     const grades = await gradeRetainedRuns({
       runPaths: [...runPaths],
       recipePath: resolve(options.grader),

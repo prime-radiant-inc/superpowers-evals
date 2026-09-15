@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { z } from 'zod';
 import type {
   CredentialSelection,
@@ -22,6 +22,7 @@ import { atomicWriteJson, mkdirPrivate, readJsonFile } from './fs.ts';
 import { provenancePath } from './provenance.ts';
 import { assertNoFollowDirChain, ensurePrivateDirNoFollow } from './safe-fs.ts';
 import {
+  type ApplianceGradeRequest,
   type JobCampaign,
   type JobRecord,
   JobRecordSchema,
@@ -53,6 +54,14 @@ export type CreateJobRequest =
       readonly credentialSelection: CredentialSelection;
       readonly credentialScope: LiveCredentialScope;
       readonly credentialScopeSourceEvalsSha: string;
+    })
+  | (CreateJobRequestBase & {
+      readonly kind: 'grade';
+      readonly runId?: never;
+      readonly credentialSelection: null;
+      readonly credentialScope: import('./types.ts').GradingCredentialScope;
+      readonly credentialScopeSourceEvalsSha: string;
+      readonly gradingRequest: ApplianceGradeRequest;
     })
   // prepare asserts ZERO credential material rather than declining to say:
   // its probes must run with an empty scope, not a legacy full bundle.
@@ -221,6 +230,8 @@ export function createJob(
     credential_selection: request.credentialSelection,
     credential_scope: request.credentialScope,
     credential_scope_source_evals_sha: request.credentialScopeSourceEvalsSha,
+    grading_request: request.kind === 'grade' ? request.gradingRequest : null,
+    grading_dispatch: null,
     campaign: request.kind === 'campaign-run' ? request.campaign : null,
     refs: null,
     credential_bundle: null,
@@ -229,6 +240,7 @@ export function createJob(
     artifacts: {
       run_id: request.runId ?? null,
       batch_id: null,
+      grade_dirs: [],
       stdout_log: stdoutLog,
       stderr_log: stderrLog,
       provenance: join(loaded.paths.provenance, `${id}.json`),
@@ -266,7 +278,12 @@ export function readJob(
       const job = readJobPath(candidatePath);
       if (
         job.artifacts.run_id === jobOrArtifactId ||
-        job.artifacts.batch_id === jobOrArtifactId
+        job.artifacts.batch_id === jobOrArtifactId ||
+        (job.artifacts.grade_dirs ?? []).some(
+          (gradeDir) =>
+            gradeDir === jobOrArtifactId ||
+            basename(gradeDir) === jobOrArtifactId,
+        )
       ) {
         matches.push(job);
       }
@@ -482,6 +499,7 @@ const CREDENTIAL_AUTHORITY_FIELDS = [
   'credential_selection',
   'credential_scope',
   'credential_scope_source_evals_sha',
+  'grading_request',
 ] as const;
 
 function assertCredentialAuthorityUnchanged(

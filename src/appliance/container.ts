@@ -74,7 +74,9 @@ export function evalsContainerPath(loaded: LoadedApplianceStateConfig): string {
   return join(loaded.config.evals.path, 'scripts/evals-container');
 }
 
-export function buildContainerArgs(loaded: LoadedApplianceConfig): string[] {
+export function buildContainerArgs(
+  loaded: LoadedApplianceStateConfig,
+): string[] {
   return [
     '--name',
     loaded.config.container.name,
@@ -99,7 +101,7 @@ export function statusContainerArgs(
 }
 
 export function buildContainer(
-  loaded: LoadedApplianceConfig,
+  loaded: LoadedApplianceStateConfig,
   runner: CommandRunner,
 ): void {
   const result = runner.run(
