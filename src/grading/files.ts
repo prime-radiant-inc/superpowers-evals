@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { z } from 'zod';
+import { readPinnedNoFollowBytes } from '../appliance/credential-scope.ts';
 import { createDurableMarker } from '../campaign/journal.ts';
 import { jcsCanonicalize, sha256Hex } from '../contracts/campaign/digest.ts';
 import { EvidenceIndexSchema } from '../contracts/conversation.ts';
@@ -177,6 +178,39 @@ export function readRegularFile(root: string, path: string): Buffer {
     return bytes;
   } finally {
     closeSync(fd);
+  }
+}
+
+/** Read a source file through pinned directory descriptors. The ordinary
+ * helper above preserves the general storage API; retained-source adapters
+ * use this stricter variant so an ancestor directory replaced between
+ * validation and open cannot redirect the read. Retained-source preparation
+ * explicitly supports only the Linux and Darwin pinned traversal platforms. */
+export function readPinnedRegularFile(root: string, path: string): Buffer {
+  RelativePathSchema.parse(path);
+  assertRealDirectory(root);
+  if (process.platform !== 'linux' && process.platform !== 'darwin') {
+    throw fileError(
+      path,
+      `pinned source reads are unsupported on ${process.platform}`,
+    );
+  }
+  try {
+    const bytes = readPinnedNoFollowBytes(
+      root,
+      path.split('/'),
+      `evidence file ${path}`,
+      true,
+    );
+    if (bytes === null) {
+      throw fileError(path, 'path is missing');
+    }
+    return bytes;
+  } catch (error: unknown) {
+    throw fileError(
+      path,
+      error instanceof Error ? error.message : String(error),
+    );
   }
 }
 
@@ -347,7 +381,7 @@ export function copyRegularFiles(
     if (expectedFiles !== undefined && expectedFile === undefined) {
       throw new Error(`authenticated evidence inventory omits ${path}`);
     }
-    const bytes = readRegularFile(sourceRoot, path);
+    const bytes = readPinnedRegularFile(sourceRoot, path);
     const actual = digestBytes(bytes);
     if (
       expectedFile !== undefined &&

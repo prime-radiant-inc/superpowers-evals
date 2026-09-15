@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   fsyncSync,
@@ -54,14 +54,16 @@ function realDirectory(path: string, label: string): void {
   }
 }
 
-function parseJson<T>(
-  source: SourceInfo,
+function parseJsonBytes<T>(
+  bytes: Buffer | undefined,
   path: string,
   parser: (value: unknown) => T,
 ): T {
-  const raw = readAuthenticatedSourceFile(source, path).toString('utf8');
+  if (bytes === undefined) {
+    throw new Error(`${path} is missing`);
+  }
   try {
-    return parser(JSON.parse(raw) as unknown);
+    return parser(JSON.parse(bytes.toString('utf8')) as unknown);
   } catch (error: unknown) {
     throw new Error(`${path} is invalid: ${errorMessage(error)}`);
   }
@@ -161,39 +163,54 @@ function assertAuthenticatedInventory(
   source: SourceInfo,
   sourcePrefix: string,
   files: ReturnType<typeof inventoryFiles>,
-): void {
-  if (source.authenticatedFiles === null) return;
-  const actualPaths = new Set(
-    files.map((file) => `${sourcePrefix}/${file.path}`),
-  );
-  const expectedPaths = new Set(
-    [...source.authenticatedFiles.keys()].filter(
-      (path) => path === sourcePrefix || path.startsWith(`${sourcePrefix}/`),
-    ),
-  );
-  if (
-    actualPaths.size !== expectedPaths.size ||
-    [...actualPaths].some((path) => !expectedPaths.has(path)) ||
-    [...expectedPaths].some((path) => !actualPaths.has(path))
-  ) {
-    throw new Error(
-      `authenticated source inventory mismatch below ${sourcePrefix}`,
+): ReadonlyMap<string, Buffer> {
+  if (source.authenticatedFiles !== null) {
+    const actualPaths = new Set(
+      files.map((file) => `${sourcePrefix}/${file.path}`),
     );
+    const expectedPaths = new Set(
+      [...source.authenticatedFiles.keys()].filter(
+        (path) => path === sourcePrefix || path.startsWith(`${sourcePrefix}/`),
+      ),
+    );
+    if (
+      actualPaths.size !== expectedPaths.size ||
+      [...actualPaths].some((path) => !expectedPaths.has(path)) ||
+      [...expectedPaths].some((path) => !actualPaths.has(path))
+    ) {
+      throw new Error(
+        `authenticated source inventory mismatch below ${sourcePrefix}`,
+      );
+    }
   }
+  const admitted = new Map<string, Buffer>();
   for (const file of files) {
-    readAuthenticatedSourceFile(source, `${sourcePrefix}/${file.path}`);
+    const bytes = readAuthenticatedSourceFile(
+      source,
+      `${sourcePrefix}/${file.path}`,
+    );
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    if (bytes.length !== file.size || sha256 !== file.sha256) {
+      throw new Error(
+        `retained ${sourcePrefix} inventory changed for ${file.path}`,
+      );
+    }
+    admitted.set(file.path, bytes);
   }
+  return admitted;
 }
 
 function readConversationEvidence(source: SourceInfo): ConversationEvidence {
   realDirectory(source.sourceRoot, 'conversation run');
   const root = join(resolve(source.sourceRoot), 'evidence');
   realDirectory(root, 'conversation evidence');
-  const index = parseJson(source, 'evidence/index.json', (value) =>
-    EvidenceIndexSchema.parse(value),
-  );
   const all = inventoryFiles(root);
-  assertAuthenticatedInventory(source, 'evidence', all);
+  const admitted = assertAuthenticatedInventory(source, 'evidence', all);
+  const index = parseJsonBytes(
+    admitted.get('index.json'),
+    'evidence/index.json',
+    (value) => EvidenceIndexSchema.parse(value),
+  );
   const logical = all.filter((file) => file.path !== 'index.json');
   const actualPaths = logical.map((file) => file.path);
   if (
@@ -209,13 +226,17 @@ function readConversationEvidence(source: SourceInfo): ConversationEvidence {
     indexed.has(path) ||
     [...indexed].some((candidate) => candidate.startsWith(`${path}/`));
   const conversation = indexed.has('conversation.json')
-    ? parseJson(source, 'evidence/conversation.json', (value) =>
-        ConversationRecordSchema.parse(value),
+    ? parseJsonBytes(
+        admitted.get('conversation.json'),
+        'evidence/conversation.json',
+        (value) => ConversationRecordSchema.parse(value),
       )
     : null;
   const checks = indexed.has('checks.json')
-    ? parseJson(source, 'evidence/checks.json', (value) =>
-        z.array(CheckRecordSchema).parse(value),
+    ? parseJsonBytes(
+        admitted.get('checks.json'),
+        'evidence/checks.json',
+        (value) => z.array(CheckRecordSchema).parse(value),
       )
     : [];
   const completion =
@@ -388,20 +409,11 @@ function prepareConversationSnapshot(
     'input',
     'evidence',
   );
-  const expected =
-    source.authenticatedFiles === null
-      ? undefined
-      : evidence.files.map((file) => {
-          const authenticated = source.authenticatedFiles?.get(
-            `evidence/${file.path}`,
-          );
-          if (authenticated === undefined) {
-            throw new Error(
-              `authenticated source inventory omits evidence/${file.path}`,
-            );
-          }
-          return { ...authenticated, path: file.path };
-        });
+  // `evidence.files` is the complete source inventory admitted immediately
+  // before metadata parsing. Requiring it for every source, including an
+  // unauthenticated one, makes the later copy verify the same observed bytes
+  // rather than silently accepting a changed checker-visible file.
+  const expected = evidence.files.map((file) => ({ ...file }));
   copyRegularFiles(
     evidence.root,
     destinationRoot,

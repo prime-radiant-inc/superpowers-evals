@@ -1,11 +1,14 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
 import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -549,6 +552,190 @@ test('legacy direct session imports reject ancestor symlinks', () => {
     expect(() =>
       prepareRetainedInput(codexLinkRun, codexLinkAllocation),
     ).toThrow(/symlink|real directory|retained evidence/i);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('legacy raw-session reads stay pinned when an ancestor is replaced at open time', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'racing-legacy-run');
+    const sessions = join(runDir, 'home', '.codex', 'sessions');
+    const outside = join(fixture.root, 'racing-outside');
+    mkdirSync(sessions, { recursive: true });
+    mkdirSync(join(outside, '.codex', 'sessions'), { recursive: true });
+    writeFileSync(join(sessions, 'rollout.jsonl'), '{"source":"original"}\n');
+    writeFileSync(
+      join(outside, '.codex', 'sessions', 'rollout.jsonl'),
+      '{"source":"attacker"}\n',
+    );
+    writeFileSync(
+      join(runDir, 'verdict.json'),
+      readFileSync(join(fixture.runDir, 'verdict.json')),
+    );
+
+    const realOpen = fs.openSync;
+    let swapped = false;
+    const spy = spyOn(fs, 'openSync').mockImplementation(((
+      path: fs.PathLike,
+      flags?: fs.OpenMode,
+      mode?: fs.Mode | null,
+    ) => {
+      if (!swapped && String(path).endsWith('/rollout.jsonl')) {
+        swapped = true;
+        renameSync(join(runDir, 'home'), join(runDir, 'home-original'));
+        symlinkSync(outside, join(runDir, 'home'), 'dir');
+      }
+      return realOpen(path, flags as fs.OpenMode, mode);
+    }) as typeof fs.openSync);
+    try {
+      const allocation = allocateGrade(fixture.gradesRoot, runDir);
+      const input = prepareRetainedInput(runDir, allocation);
+      expect(swapped).toBe(true);
+      expect(
+        readFileSync(
+          join(input.root, 'raw-sessions', 'codex', 'rollout.jsonl'),
+          'utf8',
+        ),
+      ).toContain('original');
+      expect(
+        readFileSync(
+          join(input.root, 'raw-sessions', 'codex', 'rollout.jsonl'),
+          'utf8',
+        ),
+      ).not.toContain('attacker');
+    } finally {
+      spy.mockRestore();
+      unlinkSync(join(runDir, 'home'));
+      renameSync(join(runDir, 'home-original'), join(runDir, 'home'));
+    }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('unauthenticated conversation copies and metadata share one admitted inventory', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'unauthenticated-conversation');
+    const evidence = join(runDir, 'evidence');
+    mkdirSync(join(evidence, 'output'), { recursive: true });
+    mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+    writeFileSync(
+      join(runDir, 'verdict.json'),
+      readFileSync(join(fixture.runDir, 'verdict.json')),
+    );
+    writeFileSync(
+      join(evidence, 'conversation.json'),
+      JSON.stringify({
+        status: 'completed',
+        endpoint: 'delivery',
+        reason: 'done',
+        timestamp: '2026-09-14T00:00:00.000Z',
+        evidence: { path: 'output/answer.txt', quote: 'done' },
+      }),
+    );
+    writeFileSync(join(evidence, 'output', 'answer.txt'), 'done\n');
+    writeFileSync(join(evidence, 'checks.json'), '[]');
+    writeFileSync(
+      join(evidence, 'index.json'),
+      JSON.stringify({
+        files: ['conversation.json', 'checks.json', 'output/answer.txt'],
+      }),
+    );
+    writeFileSync(
+      join(runDir, 'conversation-input', 'rubric.md'),
+      readFileSync(fixture.rubricPath),
+    );
+
+    const originalChecks = readFileSync(join(evidence, 'checks.json'));
+    const realOpen = fs.openSync;
+    let checksOpens = 0;
+    let replaced = false;
+    const spy = spyOn(fs, 'openSync').mockImplementation(((
+      path: fs.PathLike,
+      flags?: fs.OpenMode,
+      mode?: fs.Mode | null,
+    ) => {
+      if (String(path).endsWith('/checks.json')) {
+        checksOpens += 1;
+        // inventoryFiles reads checks first, admitted metadata reads it
+        // second, and the snapshot copy reads it third. Replace it at that
+        // boundary.
+        if (checksOpens === 3) {
+          replaced = true;
+          writeFileSync(join(evidence, 'checks.json'), '[1]\n');
+        }
+      }
+      return realOpen(path, flags as fs.OpenMode, mode);
+    }) as typeof fs.openSync);
+    try {
+      const allocation = allocateGrade(fixture.gradesRoot, runDir);
+      expect(() => prepareRetainedInput(runDir, allocation)).toThrow(
+        /admitted|authenticated|checksum|inventory|mismatch/i,
+      );
+      expect(replaced).toBe(true);
+    } finally {
+      spy.mockRestore();
+      writeFileSync(join(evidence, 'checks.json'), originalChecks);
+    }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('authenticated attempts admit and bind intentionally uncovered home sessions', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'attempt-with-home-session');
+    const homeSessions = join(runDir, 'home', '.codex', 'sessions');
+    const campaign = {
+      campaign_id: 'campaign-home-session',
+      comparison_id: 'comparison-home-session',
+      block_id: 'block-home-session',
+      sample_id: 'sample-home-session',
+      execution_attempt_id: 'attempt-home-session',
+    };
+    mkdirSync(homeSessions, { recursive: true });
+    mkdirSync(join(runDir, 'coding-agent-workdir'), { recursive: true });
+    const verdict = JSON.parse(
+      readFileSync(join(fixture.runDir, 'verdict.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    verdict['campaign'] = campaign;
+    writeFileSync(join(runDir, 'verdict.json'), `${JSON.stringify(verdict)}\n`);
+    writeFileSync(
+      join(runDir, 'coding-agent-workdir', 'review.txt'),
+      'Known defect identified\n',
+    );
+    writeFileSync(
+      join(homeSessions, 'rollout.jsonl'),
+      '{"type":"session_meta"}\n',
+    );
+    writeAttemptManifest(runDir, campaign);
+
+    const allocation = allocateGrade(fixture.gradesRoot, runDir);
+    const input = prepareRetainedInput(runDir, allocation);
+    expect(input.provenance['authentication']).toBe('attempt-manifest');
+    expect(input.provenance['manifest_coverage']).toBe(
+      'attempt-manifest-plus-curated-home-sessions',
+    );
+    expect(input.provenance['uncovered_home_session_files']).toEqual([
+      'home/.codex/sessions/rollout.jsonl',
+    ]);
+    expect(input.limitations).toContain(
+      'attempt manifest intentionally excludes throwaway home; allowlisted raw sessions were admitted and hash-bound at import',
+    );
+    expect(input.files.map((file) => file.path)).toContain(
+      'raw-sessions/codex/rollout.jsonl',
+    );
+    expect(
+      readFileSync(
+        join(input.root, 'raw-sessions', 'codex', 'rollout.jsonl'),
+        'utf8',
+      ),
+    ).toContain('session_meta');
+    expect(JSON.stringify(input.provenance)).toContain('attempt-manifest');
   } finally {
     fixture.cleanup();
   }

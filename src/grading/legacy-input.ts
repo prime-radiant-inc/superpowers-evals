@@ -9,6 +9,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import {
+  closePin,
+  type PinnedDir,
+  pinAbsoluteDir,
+  pinChildDir,
+} from '../appliance/credential-scope.ts';
 import { jcsCanonicalize } from '../contracts/campaign/digest.ts';
 import type { GradeAllocation } from '../contracts/grading.ts';
 import {
@@ -33,7 +39,7 @@ import {
   assertLogicalEvidence,
   evidenceDigest,
   inventoryFiles,
-  readRegularFile,
+  readPinnedRegularFile,
   writeAvailability,
   writeDerivedIndex,
 } from './files.ts';
@@ -85,7 +91,11 @@ export type SourceInfo = {
   authenticatedFiles: ReadonlyMap<string, SourceFileIdentity> | null;
 };
 
-type SelectedFile = { sourcePath: string; destinationPath: string };
+type SelectedFile = {
+  sourcePath: string;
+  destinationPath: string;
+  allowUncovered: boolean;
+};
 
 function assertRunIdComponent(runId: string): void {
   if (
@@ -127,7 +137,9 @@ function parseManifest(
 ):
   | { kind: 'attempt'; manifest: AttemptManifest }
   | { kind: 'export'; manifest: BundleManifest } {
-  const raw = readRegularFile(dirname(path), basename(path)).toString('utf8');
+  const raw = readPinnedRegularFile(dirname(path), basename(path)).toString(
+    'utf8',
+  );
   let value: unknown;
   try {
     value = JSON.parse(raw) as unknown;
@@ -197,7 +209,9 @@ export function authenticateRetainedSource(runPath: string): SourceInfo {
   for (let depth = 0; depth < 5; depth += 1) {
     const candidate = join(current, 'manifest.json');
     if (stat(candidate) !== undefined) {
-      const raw = readRegularFile(current, 'manifest.json').toString('utf8');
+      const raw = readPinnedRegularFile(current, 'manifest.json').toString(
+        'utf8',
+      );
       let value: unknown;
       try {
         value = JSON.parse(raw) as unknown;
@@ -236,7 +250,7 @@ function verifyHash(
   expectedSize: number,
   expectedHash: string,
 ): void {
-  const bytes = readRegularFile(root, path);
+  const bytes = readPinnedRegularFile(root, path);
   if (bytes.length !== expectedSize) {
     throw new Error(`authenticated manifest size mismatch for ${path}`);
   }
@@ -367,7 +381,7 @@ function verifyExportManifest(
       if (expectedHash === undefined) {
         throw new Error(`authenticated export contains unlisted file: ${path}`);
       }
-      const bytes = readRegularFile(root, path);
+      const bytes = readPinnedRegularFile(root, path);
       const actual = createHash('sha256').update(bytes).digest('hex');
       if (actual !== expectedHash) {
         throw new Error(`authenticated export checksum mismatch for ${path}`);
@@ -390,6 +404,21 @@ function verifyExportManifest(
   return authenticated;
 }
 
+function sourceFileIdentity(path: string, bytes: Buffer): SourceFileIdentity {
+  return {
+    path,
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+}
+
+function sameSourceFileIdentity(
+  a: SourceFileIdentity,
+  b: SourceFileIdentity,
+): boolean {
+  return a.path === b.path && a.size === b.size && a.sha256 === b.sha256;
+}
+
 function assertAuthenticatedFile(
   info: SourceInfo,
   path: string,
@@ -401,8 +430,7 @@ function assertAuthenticatedFile(
   }
   if (
     expected !== undefined &&
-    (bytes.length !== expected.size ||
-      createHash('sha256').update(bytes).digest('hex') !== expected.sha256)
+    !sameSourceFileIdentity(expected, sourceFileIdentity(path, bytes))
   ) {
     throw new Error(`authenticated source checksum mismatch for ${path}`);
   }
@@ -412,7 +440,7 @@ export function readAuthenticatedSourceFile(
   info: SourceInfo,
   path: string,
 ): Buffer {
-  const bytes = readRegularFile(info.sourceRoot, path);
+  const bytes = readPinnedRegularFile(info.sourceRoot, path);
   assertAuthenticatedFile(info, path, bytes);
   return bytes;
 }
@@ -451,6 +479,112 @@ export function readTerminalVerdict(info: SourceInfo): FinalVerdict {
   return verdict;
 }
 
+/** Traverse a selected source subtree through pinned directory descriptors.
+ * Retained-source preparation supports the Linux and Darwin pinned traversal
+ * platforms only, so every ancestor stays pinned between listing and reading.
+ */
+function walkSelectedFilesPinned(
+  sourceRoot: string,
+  rootPath: string,
+  onFile: (sourcePath: string, displayPath: string) => void,
+  skipDependencies: boolean,
+  onOmittedCredential?: (displayPath: string) => void,
+): number {
+  const pins: PinnedDir[] = [];
+  const rootPin = pinAbsoluteDir(resolve(sourceRoot), 'retained evidence');
+  pins.push(rootPin);
+  let selectedPin = rootPin;
+  try {
+    for (const component of rootPath.split('/')) {
+      const child = pinChildDir(
+        selectedPin,
+        component,
+        'retained evidence',
+        true,
+      );
+      if (child === null) {
+        throw new Error(`retained evidence path is missing: ${rootPath}`);
+      }
+      pins.push(child);
+      selectedPin = child;
+    }
+
+    let count = 0;
+    const walk = (
+      directory: PinnedDir,
+      relativeDirectory: string,
+      displayDirectory: string,
+    ): void => {
+      let entries: Dirent[];
+      try {
+        entries = readdirSync(directory.viaPath, { withFileTypes: true });
+      } catch (error: unknown) {
+        throw new Error(
+          `cannot list retained evidence ${relativeDirectory}: ${message(error)}`,
+        );
+      }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const entry of entries) {
+        const sourcePath = `${relativeDirectory}/${entry.name}`;
+        const displayPath = displayDirectory
+          ? `${displayDirectory}/${entry.name}`
+          : entry.name;
+        if (skipDependencies && DEPENDENCY_NAMES.has(entry.name)) continue;
+        if (denylistHit(displayPath) !== null) {
+          if (entry.isDirectory()) continue;
+          if (entry.isSymbolicLink()) {
+            throw new Error(
+              `retained evidence contains a symlink: ${displayPath}`,
+            );
+          }
+          if (!entry.isFile()) {
+            throw new Error(
+              `retained evidence contains a non-regular path: ${displayPath}`,
+            );
+          }
+          onOmittedCredential?.(displayPath);
+          continue;
+        }
+        if (entry.isSymbolicLink()) {
+          throw new Error(
+            `retained evidence contains a symlink: ${displayPath}`,
+          );
+        }
+        if (entry.isDirectory()) {
+          const child = pinChildDir(
+            directory,
+            entry.name,
+            'retained evidence',
+            true,
+          );
+          if (child === null) {
+            throw new Error(`retained evidence path is missing: ${sourcePath}`);
+          }
+          try {
+            walk(child, sourcePath, displayPath);
+          } finally {
+            closePin(child);
+          }
+        } else if (entry.isFile()) {
+          onFile(sourcePath, displayPath);
+          count += 1;
+        } else {
+          throw new Error(
+            `retained evidence contains a non-regular path: ${displayPath}`,
+          );
+        }
+      }
+    };
+    walk(selectedPin, rootPath, '');
+    return count;
+  } finally {
+    for (let index = pins.length - 1; index >= 0; index -= 1) {
+      const pin = pins[index];
+      if (pin !== undefined) closePin(pin);
+    }
+  }
+}
+
 function walkSelectedFiles(
   sourceRoot: string,
   rootPath: string,
@@ -458,58 +592,13 @@ function walkSelectedFiles(
   skipDependencies: boolean,
   onOmittedCredential?: (displayPath: string) => void,
 ): number {
-  assertContainedDirectoryPath(sourceRoot, rootPath);
-  let count = 0;
-  const walk = (relativeDirectory: string, displayDirectory: string): void => {
-    assertContainedDirectoryPath(sourceRoot, relativeDirectory);
-    const directory = join(sourceRoot, ...relativeDirectory.split('/'));
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(directory, { withFileTypes: true });
-    } catch (error: unknown) {
-      throw new Error(
-        `cannot list retained evidence ${directory}: ${message(error)}`,
-      );
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const entry of entries) {
-      const sourcePath = `${relativeDirectory}/${entry.name}`;
-      const displayPath = displayDirectory
-        ? `${displayDirectory}/${entry.name}`
-        : entry.name;
-      if (skipDependencies && DEPENDENCY_NAMES.has(entry.name)) continue;
-      if (denylistHit(displayPath) !== null) {
-        if (entry.isDirectory()) continue;
-        if (entry.isSymbolicLink()) {
-          throw new Error(
-            `retained evidence contains a symlink: ${displayPath}`,
-          );
-        }
-        if (!entry.isFile()) {
-          throw new Error(
-            `retained evidence contains a non-regular path: ${displayPath}`,
-          );
-        }
-        onOmittedCredential?.(displayPath);
-        continue;
-      }
-      if (entry.isSymbolicLink()) {
-        throw new Error(`retained evidence contains a symlink: ${displayPath}`);
-      }
-      if (entry.isDirectory()) {
-        walk(sourcePath, displayPath);
-      } else if (entry.isFile()) {
-        onFile(sourcePath, displayPath);
-        count += 1;
-      } else {
-        throw new Error(
-          `retained evidence contains a non-regular path: ${displayPath}`,
-        );
-      }
-    }
-  };
-  walk(rootPath, '');
-  return count;
+  return walkSelectedFilesPinned(
+    sourceRoot,
+    rootPath,
+    onFile,
+    skipDependencies,
+    onOmittedCredential,
+  );
 }
 
 function assertSelfContainedGit(source: SourceInfo, workdirPath: string): void {
@@ -552,10 +641,12 @@ function copySelected(
   source: SourceInfo,
   selected: readonly SelectedFile[],
   destinationRoot: string,
-): void {
+): Map<string, SourceFileIdentity> {
   ensureDestinationDirectory(destinationRoot);
+  const uncovered = new Map<string, SourceFileIdentity>();
+  const pending: { file: SelectedFile; bytes: Buffer }[] = [];
   for (const file of selected) {
-    const bytes = readAuthenticatedSourceFile(source, file.sourcePath);
+    const bytes = readSelectedSourceFile(source, file, uncovered);
     const destination = join(
       destinationRoot,
       ...file.destinationPath.split('/'),
@@ -566,8 +657,58 @@ function copySelected(
         `duplicate retained evidence path: ${file.destinationPath}`,
       );
     }
+    pending.push({ file, bytes });
+  }
+  for (const { file, bytes } of pending) {
+    const destination = join(
+      destinationRoot,
+      ...file.destinationPath.split('/'),
+    );
     writeFileSync(destination, bytes, { flag: 'wx', mode: 0o600 });
   }
+  return uncovered;
+}
+
+function isAllowlistedRawSessionPath(path: string): boolean {
+  return DIRECT_SESSION_ROOTS.some(([rootPath]) =>
+    path.startsWith(`${rootPath}/`),
+  );
+}
+
+function readSelectedSourceFile(
+  source: SourceInfo,
+  file: SelectedFile,
+  uncovered: Map<string, SourceFileIdentity>,
+): Buffer {
+  const bytes = readPinnedRegularFile(source.sourceRoot, file.sourcePath);
+  const actual = sourceFileIdentity(file.sourcePath, bytes);
+  const expected = source.authenticatedFiles?.get(file.sourcePath);
+  if (expected === undefined) {
+    if (
+      source.authenticatedFiles !== null &&
+      (!file.allowUncovered || !isAllowlistedRawSessionPath(file.sourcePath))
+    ) {
+      throw new Error(
+        `authenticated source inventory omits ${file.sourcePath}`,
+      );
+    }
+    if (source.authenticatedFiles !== null) {
+      const prior = uncovered.get(file.sourcePath);
+      if (prior !== undefined && !sameSourceFileIdentity(prior, actual)) {
+        throw new Error(
+          `uncovered retained source changed for ${file.sourcePath}`,
+        );
+      }
+      uncovered.set(file.sourcePath, actual);
+    }
+    return bytes;
+  }
+  if (!sameSourceFileIdentity(expected, actual)) {
+    throw new Error(
+      `authenticated source checksum mismatch for ${file.sourcePath}`,
+    );
+  }
+  return bytes;
 }
 
 function ensureDestinationDirectory(path: string): void {
@@ -590,11 +731,12 @@ function addSelected(
   selected: SelectedFile[],
   sourcePath: string,
   destinationPath: string,
+  allowUncovered = false,
 ): void {
   if (selected.some((file) => file.destinationPath === destinationPath)) {
     throw new Error(`duplicate retained evidence path: ${destinationPath}`);
   }
-  selected.push({ sourcePath, destinationPath });
+  selected.push({ sourcePath, destinationPath, allowUncovered });
 }
 
 function availableEntry(path: string): AvailabilityEntry {
@@ -718,6 +860,7 @@ export function prepareLegacyInputFromSource(
             selected,
             sourcePath,
             `raw-sessions/${label}/${displayPath}`,
+            true,
           ),
         false,
         (displayPath) =>
@@ -750,7 +893,7 @@ export function prepareLegacyInputFromSource(
     'input',
     'evidence',
   );
-  copySelected(info, selected, destinationRoot);
+  const uncoveredHomeFiles = copySelected(info, selected, destinationRoot);
 
   const completion = finishCompletion(verdict);
   const limitations: string[] = [];
@@ -769,6 +912,11 @@ export function prepareLegacyInputFromSource(
   if (info.authentication === null) {
     limitations.push(
       'source has no authenticated manifest; snapshot binds bytes observed at import',
+    );
+  }
+  if (uncoveredHomeFiles.size > 0) {
+    limitations.push(
+      'attempt manifest intentionally excludes throwaway home; allowlisted raw sessions were admitted and hash-bound at import',
     );
   }
   if (omittedCredentialPaths.length > 0) {
@@ -889,6 +1037,21 @@ export function prepareLegacyInputFromSource(
     os: verdict.os ?? null,
     final_status: verdict.final,
     finished_at: verdict.finished_at ?? null,
+    ...(info.authentication?.kind === 'attempt'
+      ? {
+          manifest_coverage:
+            uncoveredHomeFiles.size > 0
+              ? 'attempt-manifest-plus-curated-home-sessions'
+              : 'attempt-manifest',
+          ...(uncoveredHomeFiles.size > 0
+            ? {
+                uncovered_home_session_files: [
+                  ...uncoveredHomeFiles.keys(),
+                ].sort(),
+              }
+            : {}),
+        }
+      : {}),
     ...(info.authentication?.kind === 'attempt'
       ? { campaign: info.authentication.manifest.campaign }
       : {}),

@@ -184,3 +184,88 @@ Exited 0 with no whitespace errors.
 - No unresolved issues were found in the focused diff. The original source
   trees, source indexes, verdicts, prior grades, and historical check scripts
   remain read-only during retained preparation.
+
+## Fix round 2 (review base `c786d275d15efb06c4d3a7d457d5cf30b47ba8b1`)
+
+The scoped rereview left I3 and I4 open and found N1 in the previous fix. This
+round closes those findings without changing the retained source formats:
+
+- Legacy selected-tree traversal and every retained-source read now use the
+  existing descriptor-relative pinned directory primitives. The source root
+  and each ancestor are opened without following links, so replacement of an
+  intermediate directory between discovery and open cannot redirect a read.
+  `readPinnedRegularFile` explicitly refuses unsupported platforms instead of
+  reopening a path through the weaker pathname helper; Linux and Darwin are the
+  supported pinned platforms.
+- Conversation imports admit the complete `evidence/` inventory for both
+  authenticated and unauthenticated sources. Each file is pinned-read and
+  compared with its inventory identity before the index, conversation record,
+  or checks are parsed. Snapshot copying always receives that admitted
+  inventory, so a later source replacement is refused rather than copied into
+  checker-visible evidence.
+- Authenticated attempts keep strict manifest coverage for listed files while
+  explicitly admitting only files below the curated direct raw-session roots
+  when the attempt manifest intentionally excludes `home`. The copied bytes
+  are hashed at admission, and the resulting provenance records the expanded
+  coverage and source-relative uncovered paths; limitations state the same
+  exception. Export manifests remain fully strict.
+
+### Fix-round TDD evidence
+
+RED (new regression tests before the fix):
+
+`bun run test test/grading-input.test.ts test/grading-store.test.ts`
+
+Exited 1 with 22 tests passing, 3 expected regression failures, and 83
+assertions. The failures were the raw-session ancestor replacement race, the
+unauthenticated conversation metadata/copy replacement, and the authenticated
+attempt's intentionally uncovered home session.
+
+GREEN (after the implementation):
+
+`bun run test test/grading-input.test.ts test/grading-store.test.ts`
+
+Passed 25 tests, 0 failed, and 89 assertions.
+
+The focused home-session coverage regression was rerun after its assertions:
+
+`bun run test test/grading-input.test.ts -t "authenticated attempts admit and bind intentionally uncovered home sessions"`
+
+Passed 1 test, 0 failed, and 7 assertions.
+
+Named Task 3 suite:
+
+`bun run test test/grading-input.test.ts test/grading-store.test.ts test/export-runs.test.ts test/runner-manifest.test.ts`
+
+Passed 50 tests, 0 failed, and 201 assertions.
+
+`bun run typecheck` exited 0 (`tsc --noEmit`). Targeted Biome passed for the
+six Task 3 source/test files, and `git diff --check` passed.
+
+### Fix-round self-review
+
+- The deterministic I3 test swaps the selected run's `home` directory for an
+  external symlink at the attempted leaf open; the retained snapshot still
+  contains the original bytes. The pinned recursive walker also closes the
+  race during directory enumeration, not only during the final file read.
+- The I4 test exercises the actual unauthenticated conversation adapter and
+  replaces `checks.json` between admitted metadata and snapshot copy; the
+  adapter refuses the identity mismatch. Metadata is parsed from the admitted
+  bytes, while the copy rechecks their `{size,sha256}` identity.
+- The N1 test uses a real `writeAttemptManifest` output with a home session
+  that the runner manifest excludes. It verifies the raw session is retained,
+  `manifest_coverage` names the curated exception, the exact uncovered source
+  path is recorded, and the limitation is truthful.
+- `assertLogicalEvidence` remains the dedicated Task 4 validator: generic
+  `inventoryFiles`/`assertInventory` are still exhaustive and include
+  `index.json`, while the logical validator excludes only the derived index.
+  Task 4 reference reads should use `readPinnedRegularFile` where they read
+  retained source or checker-visible evidence paths.
+- Terminal source behavior remains unchanged. `prepareRetainedInput` reads
+  terminal verdicts and writes only a disjoint snapshot; initial private
+  conversation preparation may derive availability/index metadata before
+  sealing, and must remain the Task 7 initial-run path.
+
+No unresolved issues were found in the scoped diff. The source run, manifests,
+indexes, verdicts, historical checks, and previous grades remain unchanged by
+retained preparation.
