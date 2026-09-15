@@ -1,0 +1,369 @@
+import { expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { SpawnCommandRunner } from '../src/agents/command-runner.ts';
+import { exportRuns } from '../src/export-runs/index.ts';
+import {
+  assertInventory,
+  assertLogicalEvidence,
+  inventoryFiles,
+} from '../src/grading/files.ts';
+import {
+  prepareConversationInput,
+  prepareRetainedInput,
+} from '../src/grading/input.ts';
+import { allocateGrade } from '../src/grading/store.ts';
+import { writeAttemptManifest } from '../src/runner/manifest.ts';
+import { createGradingFixture } from './grading-fixture.ts';
+
+test('legacy retained input copies output with relative paths and preserves unknown subject completion', () => {
+  const fixture = createGradingFixture();
+  try {
+    writeFileSync(
+      join(fixture.runDir, 'coding-agent-workdir', '.env'),
+      'API_KEY=secret\n',
+    );
+    const before = inventoryFiles(fixture.runDir);
+    const allocation = allocateGrade(fixture.gradesRoot, fixture.runDir);
+    const input = prepareRetainedInput(fixture.runDir, allocation);
+
+    expect(input.source.mode).toBe('legacy');
+    expect(input.completion).toBe('unknown');
+    expect(input.files.some((file) => file.path === 'output/review.txt')).toBe(
+      true,
+    );
+    expect(input.files.some((file) => file.path === 'output/.env')).toBe(false);
+    expect(
+      readFileSync(join(input.root, 'availability.json'), 'utf8'),
+    ).toContain('credential-shaped retained files');
+    expect(input.files.some((file) => file.path === 'availability.json')).toBe(
+      true,
+    );
+    expect(existsSync(join(input.root, 'output/review.txt'))).toBe(true);
+    expect(
+      readFileSync(join(input.root, 'output/review.txt'), 'utf8'),
+    ).toContain('Known defect identified');
+    expect(
+      readFileSync(
+        join(fixture.runDir, 'coding-agent-workdir', 'review.txt'),
+        'utf8',
+      ),
+    ).toContain('Known defect identified');
+    assertInventory(fixture.runDir, before);
+    assertLogicalEvidence(input.root, input.files);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('inventory is sorted, preserves same basenames under separate directories, and refuses symlinks', () => {
+  const fixture = createGradingFixture();
+  try {
+    mkdirSync(join(fixture.runDir, 'a'), { recursive: true });
+    mkdirSync(join(fixture.runDir, 'b'), { recursive: true });
+    writeFileSync(join(fixture.runDir, 'a', 'same.txt'), 'a');
+    writeFileSync(join(fixture.runDir, 'b', 'same.txt'), 'b');
+    const files = inventoryFiles(fixture.runDir);
+    expect(files.map((file) => file.path)).toEqual(
+      [...files.map((file) => file.path)].sort(),
+    );
+    expect(
+      files.filter((file) => file.path.endsWith('/same.txt')),
+    ).toHaveLength(2);
+
+    symlinkSync(
+      join(fixture.runDir, 'a', 'same.txt'),
+      join(fixture.runDir, 'link.txt'),
+    );
+    expect(() => inventoryFiles(fixture.runDir)).toThrow(/symlink/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('conversation input uses the exact indexed evidence and retained rubric without executing old checks', () => {
+  const fixture = createGradingFixture();
+  try {
+    const evidence = join(fixture.root, 'conversation-run', 'evidence');
+    const runDir = join(fixture.root, 'conversation-run');
+    mkdirSync(evidence, { recursive: true });
+    mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+    writeFileSync(
+      join(evidence, 'conversation.json'),
+      JSON.stringify({
+        status: 'completed',
+        endpoint: 'delivery',
+        reason: 'done',
+        timestamp: '2026-09-14T00:00:00.000Z',
+        evidence: { path: 'visible/captures/answer.ansi', quote: 'done' },
+      }),
+    );
+    mkdirSync(join(evidence, 'visible', 'captures'), { recursive: true });
+    writeFileSync(join(evidence, 'visible', 'captures', 'answer.ansi'), 'done');
+    writeFileSync(join(evidence, 'checks.json'), '[]');
+    writeFileSync(
+      join(evidence, 'index.json'),
+      JSON.stringify({
+        files: [
+          'conversation.json',
+          'checks.json',
+          'visible/captures/answer.ansi',
+        ],
+      }),
+    );
+    writeFileSync(
+      join(runDir, 'conversation-input', 'rubric.md'),
+      readFileSync(fixture.rubricPath),
+    );
+    writeFileSync(join(runDir, 'checks.sh'), 'touch old-checks-executed\n');
+
+    const input = prepareConversationInput(runDir);
+    expect(input.source.mode).toBe('conversation');
+    expect(input.completion).toBe('completed');
+    expect(input.files.map((file) => file.path)).toContain('conversation.json');
+    expect(input.files.map((file) => file.path)).toContain('availability.json');
+    expect(input.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(existsSync(join(runDir, 'old-checks-executed'))).toBe(false);
+    expect(readFileSync(join(evidence, 'index.json'), 'utf8')).toContain(
+      'conversation.json',
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('terminal conversation sources stay unchanged while snapshots derive availability and index', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'terminal-conversation');
+    const evidence = join(runDir, 'evidence');
+    mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+    mkdirSync(join(evidence, 'output'), { recursive: true });
+    writeFileSync(
+      join(evidence, 'conversation.json'),
+      JSON.stringify({
+        status: 'completed',
+        endpoint: 'delivery',
+        reason: 'done',
+        timestamp: '2026-09-14T00:00:00.000Z',
+        evidence: { path: 'output/answer.txt', quote: 'done' },
+      }),
+    );
+    writeFileSync(join(evidence, 'output', 'answer.txt'), 'done\n');
+    writeFileSync(
+      join(evidence, 'index.json'),
+      JSON.stringify({
+        files: ['conversation.json', 'output/answer.txt'],
+      }),
+    );
+    writeFileSync(
+      join(runDir, 'conversation-input', 'rubric.md'),
+      readFileSync(fixture.rubricPath),
+    );
+    writeFileSync(
+      join(runDir, 'verdict.json'),
+      readFileSync(join(fixture.runDir, 'verdict.json')),
+    );
+
+    const before = inventoryFiles(evidence);
+    const allocation = allocateGrade(fixture.gradesRoot, runDir);
+    const input = prepareRetainedInput(runDir, allocation);
+
+    expect(input.files.map((file) => file.path)).toContain('availability.json');
+    expect(input.files.map((file) => file.path)).toContain('output/answer.txt');
+    expect(inventoryFiles(evidence)).toEqual(before);
+    expect(readFileSync(join(evidence, 'index.json'), 'utf8')).not.toContain(
+      'availability.json',
+    );
+    assertLogicalEvidence(input.root, input.files);
+    const availability = JSON.parse(
+      readFileSync(join(input.root, 'availability.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(JSON.stringify(availability)).not.toContain(allocation.gradeId);
+    expect(JSON.stringify(availability)).not.toContain(input.root);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('active legacy sources and external Git links are refused without importing evidence', () => {
+  const fixture = createGradingFixture();
+  try {
+    const active = join(fixture.root, 'active');
+    mkdirSync(active, { recursive: true });
+    writeFileSync(join(active, 'checks.sh'), 'touch should-not-run\n');
+    const activeAllocation = allocateGrade(fixture.gradesRoot, active);
+    expect(() => prepareRetainedInput(active, activeAllocation)).toThrow(
+      /terminal|finished|retained|verdict/i,
+    );
+    expect(existsSync(join(active, 'should-not-run'))).toBe(false);
+
+    const external = join(fixture.root, 'external-git');
+    mkdirSync(join(external, 'coding-agent-workdir'), { recursive: true });
+    writeFileSync(
+      join(external, 'verdict.json'),
+      readFileSync(join(fixture.runDir, 'verdict.json')),
+    );
+    writeFileSync(
+      join(external, 'coding-agent-workdir', '.git'),
+      'gitdir: /outside/live/worktree\n',
+    );
+    const gitAllocation = allocateGrade(fixture.gradesRoot, external);
+    expect(() => prepareRetainedInput(external, gitAllocation)).toThrow(
+      /Git|gitdir|external/i,
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('authenticated export inventory mismatch is rejected rather than downgraded', () => {
+  const fixture = createGradingFixture();
+  try {
+    const bundle = join(fixture.root, 'bundle');
+    const runId = 'exported-run';
+    const run = join(bundle, 'runs', runId);
+    mkdirSync(join(run, 'coding-agent-workdir'), { recursive: true });
+    writeFileSync(
+      join(run, 'verdict.json'),
+      readFileSync(join(fixture.runDir, 'verdict.json')),
+    );
+    writeFileSync(
+      join(run, 'coding-agent-workdir', 'review.txt'),
+      'changed bytes',
+    );
+    const payload = {
+      'verdict.json': createHash('sha256')
+        .update(readFileSync(join(run, 'verdict.json')))
+        .digest('hex'),
+      'coding-agent-workdir/review.txt': '0'.repeat(64),
+    };
+    mkdirSync(bundle, { recursive: true });
+    writeFileSync(
+      join(bundle, 'manifest.json'),
+      JSON.stringify({
+        schema_version: 1,
+        created_at: '2026-09-14T00:00:00.000Z',
+        source_host: 'fixture',
+        source_results_dir: '/results',
+        entries: [
+          {
+            run_id: runId,
+            source_path: '/results/run',
+            scenario: 'fixture-scenario',
+            coding_agent: 'fixture-agent',
+            credential: 'fixture',
+            os: 'linux',
+            started_at: '2026-09-14T00:00:00.000Z',
+            finished_at: '2026-09-14T00:00:00.000Z',
+            final: 'pass',
+            harness_rev: null,
+            rev_recovery: 'unknown',
+            superpowers_sha: null,
+            superpowers_tree_sha: null,
+            inferred_superpowers_sha: null,
+            files: payload,
+          },
+        ],
+        skipped: [],
+      }),
+    );
+    const allocation = allocateGrade(fixture.gradesRoot, run);
+    expect(() => prepareRetainedInput(run, allocation)).toThrow(
+      /checksum|digest|mismatch|authenticated/i,
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('authenticated attempt manifests bind campaign identity and hashes before import', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'attempt-run');
+    const campaign = {
+      campaign_id: 'campaign-1',
+      comparison_id: 'comparison-1',
+      block_id: 'block-1',
+      sample_id: 'sample-1',
+      execution_attempt_id: 'attempt-1',
+    };
+    mkdirSync(join(runDir, 'coding-agent-workdir'), { recursive: true });
+    const verdict = JSON.parse(
+      readFileSync(join(fixture.runDir, 'verdict.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    verdict['campaign'] = campaign;
+    writeFileSync(join(runDir, 'verdict.json'), `${JSON.stringify(verdict)}\n`);
+    writeFileSync(
+      join(runDir, 'coding-agent-workdir', 'review.txt'),
+      'Known defect identified\n',
+    );
+    writeAttemptManifest(runDir, campaign);
+
+    const allocation = allocateGrade(fixture.gradesRoot, runDir);
+    const input = prepareRetainedInput(runDir, allocation);
+
+    expect(input.provenance['authentication']).toBe('attempt-manifest');
+    expect(input.provenance['campaign']).toEqual(campaign);
+    expect(input.files.map((file) => file.path)).toContain('output/review.txt');
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('real exported legacy payloads use the BundleManifest format and retain only admitted evidence', () => {
+  const fixture = createGradingFixture();
+  try {
+    const results = join(fixture.root, 'results');
+    const runId = 'fixture-exported-run';
+    const source = join(results, 'fixture-label', runId);
+    mkdirSync(join(source, 'coding-agent-workdir'), { recursive: true });
+    writeFileSync(
+      join(source, 'verdict.json'),
+      readFileSync(join(fixture.runDir, 'verdict.json')),
+    );
+    writeFileSync(
+      join(source, 'coding-agent-workdir', 'review.txt'),
+      'Known defect identified\n',
+    );
+    mkdirSync(join(source, 'home', '.codex', 'sessions', '2026'), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(source, 'home', '.codex', 'sessions', '2026', 'rollout.jsonl'),
+      '{"type":"session_meta"}\n',
+    );
+    const bundle = join(fixture.root, 'exported-bundle');
+    exportRuns({
+      resultsDir: results,
+      outDir: bundle,
+      superpowersRepo: join(fixture.root, 'no-superpowers'),
+      runner: new SpawnCommandRunner(),
+      sourceHost: 'fixture-host',
+      now: '2026-09-14T00:00:00.000Z',
+    });
+
+    const payload = join(bundle, 'runs', runId);
+    const allocation = allocateGrade(fixture.gradesRoot, payload);
+    const input = prepareRetainedInput(payload, allocation);
+    expect(input.source.mode).toBe('legacy');
+    expect(input.provenance['authentication']).toBe('export-manifest');
+    expect(input.files.map((file) => file.path)).toContain(
+      'raw-sessions/2026/rollout.jsonl',
+    );
+    expect(input.files.map((file) => file.path)).toContain('output/review.txt');
+    expect(input.files.map((file) => file.path)).not.toContain('verdict.json');
+    expect(
+      input.files.some((file) => file.path.startsWith('gauntlet-agent/')),
+    ).toBe(false);
+  } finally {
+    fixture.cleanup();
+  }
+});
