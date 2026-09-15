@@ -1,13 +1,14 @@
 import { expect, test } from 'bun:test';
 import {
   chmodSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   type GradingEvidenceMount,
   gradingUpContainerArgs,
@@ -19,11 +20,16 @@ import {
   GradingCredentialScopeSchema,
   type GradingMounts,
 } from '../src/appliance/types.ts';
+import { deleteProcessEnv, envSnapshot, setProcessEnv } from '../src/env.ts';
+import { evidenceDigest } from '../src/grading/files.ts';
+import { prepareRetainedInput } from '../src/grading/input.ts';
 import {
   gradeRetainedRuns,
   readGradingCredentialEnvironment,
   validateGradingEvidenceManifest,
+  verifyGradingEvidenceMirror,
 } from '../src/grading/service.ts';
+import { allocateGrade } from '../src/grading/store.ts';
 import { createGradingFixture } from './grading-fixture.ts';
 
 function loadedFixture(root: string): LoadedApplianceStateConfig {
@@ -78,6 +84,57 @@ const SCOPE: GradingCredentialScope = {
     },
   ],
 };
+
+const DETERMINISTIC_SCOPE = (checkId = 'check-001'): GradingCredentialScope =>
+  GradingCredentialScopeSchema.parse({
+    schemaVersion: 1,
+    kind: 'grading',
+    agent: null,
+    oauth: null,
+    checks: [
+      {
+        check_id: checkId,
+        credential: null,
+        api_key_env: null,
+        api: null,
+        model: null,
+        endpoint: null,
+      },
+    ],
+  });
+
+function prepareEvidenceMirror(
+  root: string,
+  sourcePaths: readonly string[],
+): {
+  mirrorRoot: string;
+  entries: {
+    source_path: string;
+    evidence_path: string;
+    sha256: string;
+  }[];
+} {
+  const mirrorRoot = join(root, 'evidence-mirror');
+  const prepRoot = join(root, 'mirror-preparation-grades');
+  mkdirSync(mirrorRoot, { recursive: true });
+  mkdirSync(prepRoot, { recursive: true });
+  const entries = sourcePaths.map((sourcePath, index) => {
+    const allocation = allocateGrade(prepRoot, sourcePath);
+    const input = prepareRetainedInput(sourcePath, allocation);
+    const evidencePath = `source-${index}`;
+    cpSync(input.root, join(mirrorRoot, evidencePath), { recursive: true });
+    return {
+      source_path: resolve(sourcePath),
+      evidence_path: evidencePath,
+      sha256: evidenceDigest(input.files),
+    };
+  });
+  writeFileSync(
+    join(mirrorRoot, 'manifest.json'),
+    `${JSON.stringify({ schema_version: 1, inputs: entries })}\n`,
+  );
+  return { mirrorRoot, entries };
+}
 
 test('grading scope stages one private checker env map per frozen credential', () => {
   const root = mkdtempSync(join(tmpdir(), 'appliance-grading-credentials-'));
@@ -301,6 +358,200 @@ test('grading evidence manifest requires exact selected source coverage', () => 
   ).toThrow();
 });
 
+test('grading service keeps one validated evidence manifest across two sources', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const secondRun = join(fixture.root, 'second-run');
+    cpSync(fixture.runDir, secondRun, { recursive: true });
+    const sourcePaths = [fixture.runDir, secondRun].map((path) =>
+      resolve(path),
+    );
+    const mirror = prepareEvidenceMirror(fixture.root, sourcePaths);
+    const grades = await gradeRetainedRuns({
+      runPaths: sourcePaths,
+      recipePath: fixture.recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: 'gauntlet',
+      signal: new AbortController().signal,
+      gradingCredentialScope: DETERMINISTIC_SCOPE(),
+      gradingEvidence: { root: mirror.mirrorRoot },
+      gradingContainer: true,
+    });
+    expect(grades).toHaveLength(2);
+    expect(grades.map((grade) => grade.status)).toEqual([
+      'completed',
+      'completed',
+    ]);
+    expect(grades.map((grade) => grade.summary)).toEqual(['pass', 'pass']);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('grading service refuses an extra evidence manifest source before checker launch', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const secondRun = join(fixture.root, 'second-run');
+    cpSync(fixture.runDir, secondRun, { recursive: true });
+    const sourcePaths = [fixture.runDir, secondRun].map((path) =>
+      resolve(path),
+    );
+    const mirror = prepareEvidenceMirror(fixture.root, sourcePaths);
+    const extraPath = join(mirror.mirrorRoot, 'extra-source');
+    cpSync(
+      join(mirror.mirrorRoot, mirror.entries[0]!.evidence_path),
+      extraPath,
+      {
+        recursive: true,
+      },
+    );
+    const extraSource = '/run/quorum/grading-input/unselected-source';
+    writeFileSync(
+      join(mirror.mirrorRoot, 'manifest.json'),
+      `${JSON.stringify({
+        schema_version: 1,
+        inputs: [
+          ...mirror.entries,
+          {
+            source_path: extraSource,
+            evidence_path: 'extra-source',
+            sha256: mirror.entries[0]!.sha256,
+          },
+        ],
+      })}\n`,
+    );
+    const grades = await gradeRetainedRuns({
+      runPaths: sourcePaths,
+      recipePath: fixture.recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: 'gauntlet',
+      signal: new AbortController().signal,
+      gradingCredentialScope: DETERMINISTIC_SCOPE(),
+      gradingEvidence: { root: mirror.mirrorRoot },
+      gradingContainer: true,
+    });
+    expect(grades).toHaveLength(2);
+    expect(grades.map((grade) => grade.status)).toEqual(['refused', 'refused']);
+    expect(grades.every((grade) => grade.checks.length === 0)).toBe(true);
+    expect(grades[0]?.error).toContain('source coverage');
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('grading service rejects a mirror digest mismatch for the selected source', () => {
+  const fixture = createGradingFixture();
+  try {
+    const sourcePath = resolve(fixture.runDir);
+    const mirror = prepareEvidenceMirror(fixture.root, [sourcePath]);
+    const allocation = allocateGrade(
+      join(fixture.root, 'direct-grade'),
+      sourcePath,
+    );
+    const input = prepareRetainedInput(sourcePath, allocation);
+    const entries = mirror.entries.map((entry) => ({
+      ...entry,
+      sha256: 'b'.repeat(64),
+    }));
+    writeFileSync(
+      join(mirror.mirrorRoot, 'manifest.json'),
+      `${JSON.stringify({ schema_version: 1, inputs: entries })}\n`,
+    );
+    expect(() =>
+      verifyGradingEvidenceMirror({
+        binding: { root: mirror.mirrorRoot },
+        sourcePath,
+        input,
+      }),
+    ).toThrow(/digest does not match/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('grading service refuses a missing evidence mirror before checker launch', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const mirrorRoot = join(fixture.root, 'missing-evidence-mirror');
+    mkdirSync(mirrorRoot, { recursive: true });
+    const grades = await gradeRetainedRuns({
+      runPaths: [fixture.runDir],
+      recipePath: fixture.recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: 'gauntlet',
+      signal: new AbortController().signal,
+      gradingCredentialScope: DETERMINISTIC_SCOPE(),
+      gradingEvidence: { root: mirrorRoot },
+      gradingContainer: true,
+    });
+    expect(grades[0]?.status).toBe('refused');
+    expect(grades[0]?.checks).toEqual([]);
+    expect(grades[0]?.error).toContain('manifest is missing');
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('grading service refuses a digest-mismatched evidence mirror before checker launch', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const sourcePath = resolve(fixture.runDir);
+    const mirror = prepareEvidenceMirror(fixture.root, [sourcePath]);
+    writeFileSync(
+      join(mirror.mirrorRoot, 'manifest.json'),
+      `${JSON.stringify({
+        schema_version: 1,
+        inputs: mirror.entries.map((entry) => ({
+          ...entry,
+          sha256: 'f'.repeat(64),
+        })),
+      })}\n`,
+    );
+    const grades = await gradeRetainedRuns({
+      runPaths: [fixture.runDir],
+      recipePath: fixture.recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: 'gauntlet',
+      signal: new AbortController().signal,
+      gradingCredentialScope: DETERMINISTIC_SCOPE(),
+      gradingEvidence: { root: mirror.mirrorRoot },
+      gradingContainer: true,
+    });
+    expect(grades[0]?.status).toBe('refused');
+    expect(grades[0]?.checks).toEqual([]);
+    expect(grades[0]?.error).toContain('digest');
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('occupied grading credential stage refuses without deleting existing material', () => {
+  const root = mkdtempSync(join(tmpdir(), 'appliance-grading-occupied-'));
+  const loaded = loadedFixture(root);
+  const stageRoot = join(root, 'private-grading');
+  const first = stageGradingCredentials({
+    loaded,
+    scope: SCOPE,
+    bundleEnv: { JUDGE_A_KEY: 'fixture-a', JUDGE_B_KEY: 'fixture-b' },
+    stageRoot,
+  });
+  const firstPath = first.checkerEnvFiles['judge-a'] ?? '';
+  const before = readFileSync(firstPath, 'utf8');
+  expect(() =>
+    stageGradingCredentials({
+      loaded,
+      scope: SCOPE,
+      bundleEnv: { JUDGE_A_KEY: 'replacement-a', JUDGE_B_KEY: 'replacement-b' },
+      stageRoot,
+    }),
+  ).toThrow(/must be empty/);
+  expect(readFileSync(firstPath, 'utf8')).toBe(before);
+});
+
 test('grading service consumes private checker transport without a credentials registry', async () => {
   const fixture = createGradingFixture();
   try {
@@ -310,7 +561,7 @@ test('grading service consumes private checker transport without a credentials r
       [
         '#!/usr/bin/env bun',
         'const input = JSON.parse(await Bun.file(process.env.QUORUM_CHECK_INPUT).text());',
-        'const isolated = process.env.QUORUM_CHECK_API_KEY === "fixture-a" && !process.env.JUDGE_B_KEY && !process.env.SUBJECT_API_KEY && !process.env.QUORUM_GRADING_CREDENTIALS_DIR && !process.env.QUORUM_GRADING_CONTAINER;',
+        'const isolated = process.env.QUORUM_CHECK_API_KEY === "fixture-a" && !process.env.JUDGE_B_KEY && !process.env.SUBJECT_API_KEY && !process.env.QUORUM_GRADING_CREDENTIALS_DIR && !process.env.QUORUM_GRADING_CONTAINER && !process.env.QUORUM_GRADING_EVIDENCE_MANIFEST;',
         'const criteria = input.criteria.map((criterion) => ({ criterion_id: criterion.criterion_id, verdict: isolated ? "pass" : "fail", observation: "Transport checked", basis: "Private projection", limitations: "", evidence: [{ kind: "input", path: "output/review.txt" }] }));',
         'process.stdout.write(JSON.stringify({ schema_version: 1, invocation_id: input.invocation_id, check_id: input.check_id, criteria }));',
       ].join('\n'),
@@ -343,18 +594,40 @@ test('grading service consumes private checker transport without a credentials r
       bundleEnv: { JUDGE_A_KEY: 'fixture-a' },
       stageRoot: join(fixture.root, 'private-grading'),
     });
-    const grades = await gradeRetainedRuns({
-      runPaths: [fixture.runDir],
-      recipePath,
-      gradesRoot: fixture.gradesRoot,
-      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
-      gauntletBin: 'gauntlet',
-      signal: new AbortController().signal,
-      gradingCredentialScope: scope,
-      gradingCredentialsDir: material.privateRoot,
-    });
-    expect(grades[0]?.status).toBe('completed');
-    expect(grades[0]?.summary).toBe('pass');
+    const mirror = prepareEvidenceMirror(fixture.root, [
+      resolve(fixture.runDir),
+    ]);
+    const controls = [
+      'QUORUM_GRADING_CREDENTIALS_DIR',
+      'QUORUM_GRADING_CONTAINER',
+      'QUORUM_GRADING_EVIDENCE_MANIFEST',
+    ];
+    const previous = new Map(
+      controls.map((name) => [name, envSnapshot()[name]]),
+    );
+    try {
+      for (const name of controls)
+        setProcessEnv(name, 'hostile-parent-control');
+      const grades = await gradeRetainedRuns({
+        runPaths: [fixture.runDir],
+        recipePath,
+        gradesRoot: fixture.gradesRoot,
+        credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+        gauntletBin: 'gauntlet',
+        signal: new AbortController().signal,
+        gradingCredentialScope: scope,
+        gradingCredentialsDir: material.privateRoot,
+        gradingEvidence: { root: mirror.mirrorRoot },
+        gradingContainer: true,
+      });
+      expect(grades[0]?.status).toBe('completed');
+      expect(grades[0]?.summary).toBe('pass');
+    } finally {
+      for (const [name, value] of previous) {
+        if (value === undefined) deleteProcessEnv(name);
+        else setProcessEnv(name, value);
+      }
+    }
   } finally {
     fixture.cleanup();
   }

@@ -13,11 +13,16 @@ import { ApplianceError } from '../src/appliance/errors.ts';
 import { createJob, readJob, updateJob } from '../src/appliance/jobs.ts';
 import {
   provenancePath,
+  writeGradingProvenance,
   writeProvenance,
 } from '../src/appliance/provenance.ts';
 import type {
   JobRecord,
   LoadedApplianceStateConfig,
+} from '../src/appliance/types.ts';
+import {
+  GradingCredentialScopeSchema,
+  GradingProvenanceRecordSchema,
 } from '../src/appliance/types.ts';
 import {
   FIXTURE_LIVE_SCOPE,
@@ -147,6 +152,137 @@ function jobWithCommittedEvidence(loaded: LoadedApplianceStateConfig) {
     container: EVIDENCE,
   }));
 }
+
+test('writeGradingProvenance records exact grading identities with a null bundle for deterministic scope', () => {
+  const loaded = stateFixture();
+  const scope = GradingCredentialScopeSchema.parse({
+    schemaVersion: 1,
+    kind: 'grading',
+    agent: null,
+    oauth: null,
+    checks: [
+      {
+        check_id: 'check-001',
+        credential: null,
+        api_key_env: null,
+        api: null,
+        model: null,
+        endpoint: null,
+      },
+    ],
+  });
+  // The current job writer has no public grading request variant because
+  // Task 9 owns the real CLI/job wire. Construct the same persisted grading
+  // authority through its existing schema boundary for this provenance seam.
+  const created = createJob(loaded, {
+    kind: 'prepare',
+    superpowersRef: 'main',
+    argv: ['quorum', 'grade', 'retained-run'],
+    requester: { agent: null, thread: null, task: null },
+    credentialSelection: null,
+    credentialScope: scope,
+    credentialScopeSourceEvalsSha: null,
+  } as unknown as Parameters<typeof createJob>[1]);
+  const job = updateJob(loaded, created.job_id, (current) => ({
+    ...current,
+    credential_bundle: null,
+    container: {
+      name: 'quorum-appliance',
+      id: 'a'.repeat(64),
+      image_id: 'sha256:grading-image',
+      mount_signature: 'b'.repeat(64),
+    },
+  }));
+  const mounts = {
+    inputHostRoot: '/private/grading/input',
+    inputContainerRoot: '/run/quorum/grading-input',
+    gradesHostRoot: '/private/grading/output',
+    gradesContainerRoot: '/run/quorum/grading-output',
+  } as const;
+  const evidence = {
+    evidenceHostRoot: '/private/grading/evidence',
+    evidenceContainerRoot: '/run/quorum/grading-evidence',
+  } as const;
+
+  const path = writeGradingProvenance(loaded, job.job_id, {
+    recipe: {
+      path: '/private/grading/recipe.yaml',
+      sha256: 'c'.repeat(64),
+      name: 'fixture-grader',
+      checks: [{ id: 'check-001' }],
+    },
+    sources: [
+      {
+        key: '/private/retained/run-a',
+        path: '/private/retained/run-a',
+        run_id: 'run-a',
+        mode: 'legacy',
+        sha256: 'd'.repeat(64),
+      },
+    ],
+    checkers: [
+      {
+        check_id: 'check-001',
+        kind: 'executable',
+        path: '/private/grading/checker.mjs',
+        sha256: 'e'.repeat(64),
+        source_revision: null,
+        runtime_version: 'bun-test',
+      },
+    ],
+    mounts,
+    gradingEvidenceMount: evidence,
+  });
+
+  const raw = readFileSync(path, 'utf8');
+  const record = GradingProvenanceRecordSchema.parse(JSON.parse(raw));
+  expect(record.job_id).toBe(job.job_id);
+  expect(record.credential_scope).toEqual(scope);
+  expect(record.credential_bundle).toBeNull();
+  expect(record.container).toMatchObject({
+    ...job.container,
+    code_mounts_read_only: true,
+    grading_mounts: mounts,
+    grading_evidence_mount: evidence,
+    grading_credentials_mount: null,
+  });
+  expect(record.mounts).toEqual({
+    input: {
+      source: mounts.inputHostRoot,
+      destination: mounts.inputContainerRoot,
+      read_only: true,
+    },
+    output: {
+      source: mounts.gradesHostRoot,
+      destination: mounts.gradesContainerRoot,
+      read_only: false,
+    },
+    code: {
+      source: loaded.config.evals.path,
+      destination: '/workspace/evals',
+      read_only: true,
+    },
+    superpowers: {
+      source: loaded.config.superpowers.path,
+      destination: '/workspace/superpowers',
+      read_only: true,
+    },
+    results: {
+      source: loaded.config.container.results_root,
+      destination: '/workspace/evals/results',
+      read_only: true,
+    },
+    evidence: {
+      source: evidence.evidenceHostRoot,
+      destination: evidence.evidenceContainerRoot,
+      read_only: true,
+    },
+    credentials: null,
+  });
+  expect(raw).not.toContain('privateRoot');
+  expect(raw).not.toContain('checkerEnvFiles');
+  expect(raw).not.toContain('QUORUM_CHECK_API_KEY');
+});
 
 test('writeProvenance derives refs, bundle, evidence, and scope from the job', () => {
   const loaded = stateFixture();

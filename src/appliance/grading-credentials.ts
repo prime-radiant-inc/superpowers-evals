@@ -205,12 +205,26 @@ export function stageGradingCredentials(args: {
     resolve(args.stageRoot),
     'grading private credential root',
   );
+  // Refuse an occupied stage before entering the rollback scope.  The stage
+  // belongs to the caller until this invocation has successfully established
+  // the empty-root precondition; cleanup must never remove pre-existing
+  // material merely because a second staging attempt was refused.
+  let stageEmpty: boolean;
   try {
-    if (readdirSync(stagePin.viaPath).length !== 0) {
-      throw gradingFault(
-        `grading private credential root must be empty: ${args.stageRoot}`,
-      );
-    }
+    stageEmpty = readdirSync(stagePin.viaPath).length === 0;
+  } catch (error: unknown) {
+    closePin(stagePin);
+    throw gradingFault(
+      `grading private credential root could not be inspected: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!stageEmpty) {
+    closePin(stagePin);
+    throw gradingFault(
+      `grading private credential root must be empty: ${args.stageRoot}`,
+    );
+  }
+  try {
     chmodSync(resolve(args.stageRoot), 0o700);
     const selected: Array<{
       readonly checkId: string;

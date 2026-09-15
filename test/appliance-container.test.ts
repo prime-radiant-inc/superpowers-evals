@@ -24,9 +24,11 @@ import {
   type ContainerLease,
   dockerExecEnvFileSupport,
   evalsContainerPath,
+  gradingLeaseFromJob,
   leaseToJobContainerEvidence,
   liveLeaseFromJob,
   type RecordedLifecycleOperation,
+  reconcileGradingContainer,
   reconcileScopedContainer,
   requireDockerExecEnvFile,
   runInLeasedContainer,
@@ -44,6 +46,9 @@ import {
 } from '../src/appliance/credential-scope.ts';
 import { ApplianceError } from '../src/appliance/errors.ts';
 import type {
+  GradingCredentialScope,
+  GradingEvidenceMount,
+  GradingMounts,
   JobRecord,
   LoadedApplianceConfig,
   LoadedApplianceStateConfig,
@@ -909,6 +914,107 @@ class ScopedFakeRunner implements CommandRunner {
   }
 }
 
+const GRADING_ID = 'd'.repeat(64);
+const GRADING_REPLACEMENT_ID = 'e'.repeat(64);
+
+const GRADING_SCOPE: GradingCredentialScope = {
+  schemaVersion: 1,
+  kind: 'grading',
+  agent: null,
+  oauth: null,
+  checks: [
+    {
+      check_id: 'judge-a',
+      credential: 'judge_a',
+      api_key_env: 'JUDGE_A_KEY',
+      api: 'openai-chat',
+      model: 'fixture-a',
+      endpoint: 'https://grader.example/a',
+    },
+  ],
+};
+
+interface GradingRoots {
+  readonly mounts: GradingMounts;
+  readonly evidence: GradingEvidenceMount;
+  readonly credentials: string;
+}
+
+function makeGradingRoots(fx: ScopedFixture): GradingRoots {
+  const input = join(fx.root, 'grading-input');
+  const output = join(fx.root, 'grading-output');
+  const evidence = join(fx.root, 'grading-evidence');
+  const credentials = join(fx.root, 'grading-credentials');
+  for (const path of [input, output, evidence, credentials]) {
+    mkdirSync(path, { recursive: true });
+  }
+  return {
+    mounts: {
+      inputHostRoot: input,
+      inputContainerRoot: '/run/quorum/grading-input',
+      gradesHostRoot: output,
+      gradesContainerRoot: '/run/quorum/grading-output',
+    },
+    evidence: {
+      evidenceHostRoot: evidence,
+      evidenceContainerRoot: '/run/quorum/grading-evidence',
+    },
+    credentials,
+  };
+}
+
+function gradingInspectMounts(
+  fx: ScopedFixture,
+  roots: GradingRoots,
+  extra: readonly FakeInspectMount[] = [],
+): FakeInspectMount[] {
+  return [
+    {
+      Type: 'bind',
+      Source: roots.mounts.inputHostRoot,
+      Destination: '/run/quorum/grading-input',
+      RW: false,
+    },
+    {
+      Type: 'bind',
+      Source: roots.mounts.gradesHostRoot,
+      Destination: '/run/quorum/grading-output',
+      RW: true,
+    },
+    {
+      Type: 'bind',
+      Source: fx.loaded.config.evals.path,
+      Destination: '/workspace/evals',
+      RW: false,
+    },
+    {
+      Type: 'bind',
+      Source: fx.loaded.config.superpowers.path,
+      Destination: '/workspace/superpowers',
+      RW: false,
+    },
+    {
+      Type: 'bind',
+      Source: fx.loaded.config.container.results_root,
+      Destination: '/workspace/evals/results',
+      RW: false,
+    },
+    {
+      Type: 'bind',
+      Source: roots.evidence.evidenceHostRoot,
+      Destination: '/run/quorum/grading-evidence',
+      RW: false,
+    },
+    {
+      Type: 'bind',
+      Source: roots.credentials,
+      Destination: '/run/quorum/grading-credentials',
+      RW: false,
+    },
+    ...extra,
+  ];
+}
+
 function emptyActiveMaterial(fx: ScopedFixture) {
   return {
     kind: 'empty' as const,
@@ -996,6 +1102,172 @@ function expectContainerError(
   expect(err.message).toContain(fragment);
   return err;
 }
+
+test('reconcileGradingContainer captures the fixed id and exact read-only grading topology', () => {
+  const fx = makeScopedFixture();
+  const roots = makeGradingRoots(fx);
+  const runner = new ScopedFakeRunner();
+  runner.upStdout = `${GRADING_ID}\n`;
+  runner.mounts = gradingInspectMounts(fx, roots);
+
+  const lease = reconcileGradingContainer(
+    fx.loaded,
+    runner,
+    GRADING_SCOPE,
+    roots.mounts,
+    roots.credentials,
+    roots.evidence,
+  );
+
+  expect(lease.id).toBe(GRADING_ID);
+  expect(lease.credentialScope).toEqual(GRADING_SCOPE);
+  expect(lease.gradingMounts).toEqual({
+    ...roots.mounts,
+    inputHostRoot: realpathSync(roots.mounts.inputHostRoot),
+    gradesHostRoot: realpathSync(roots.mounts.gradesHostRoot),
+  });
+  expect(lease.gradingEvidenceMount).toEqual({
+    ...roots.evidence,
+    evidenceHostRoot: realpathSync(roots.evidence.evidenceHostRoot),
+  });
+  expect(lease.gradingCredentialRoot).toBe(realpathSync(roots.credentials));
+  expect(runner.calls).toEqual([
+    {
+      command: evalsContainerPath(fx.loaded),
+      args: ['--name', 'quorum-appliance', 'status'],
+    },
+    {
+      command: evalsContainerPath(fx.loaded),
+      args: [
+        '--name',
+        'quorum-appliance',
+        '--superpowers-root',
+        join(fx.root, 'superpowers'),
+        '--grading-input',
+        realpathSync(roots.mounts.inputHostRoot),
+        '--grading-output',
+        realpathSync(roots.mounts.gradesHostRoot),
+        '--grading-evidence',
+        realpathSync(roots.evidence.evidenceHostRoot),
+        '--grading-credentials',
+        realpathSync(roots.credentials),
+        'up',
+      ],
+    },
+    {
+      command: 'docker',
+      args: ['container', 'inspect', GRADING_ID],
+    },
+  ]);
+});
+
+test('grading reconciliation refuses observed mismatch, writable aliases, and replacement ids with captured-id rollback', () => {
+  const cases: readonly {
+    readonly fragment: string;
+    readonly observed: (
+      fx: ScopedFixture,
+      roots: GradingRoots,
+    ) => FakeInspectMount[];
+    readonly replacement?: boolean;
+  }[] = [
+    {
+      fragment: '/run/quorum/grading-output mount must be writable',
+      observed: (fx, roots) =>
+        gradingInspectMounts(fx, roots).map((mount) =>
+          mount.Destination === '/run/quorum/grading-output'
+            ? { ...mount, RW: false }
+            : mount,
+        ),
+    },
+    {
+      fragment: 'writable mount overlapping retained grading input',
+      observed: (fx, roots) =>
+        gradingInspectMounts(fx, roots, [
+          {
+            Type: 'bind',
+            Source: roots.mounts.inputHostRoot,
+            Destination: '/run/quorum/unexpected-input-alias',
+            RW: true,
+          },
+        ]),
+    },
+    {
+      fragment: 'identified a different container',
+      replacement: true,
+      observed: () => [],
+    },
+  ];
+
+  for (const item of cases) {
+    const fx = makeScopedFixture();
+    const roots = makeGradingRoots(fx);
+    const runner = new ScopedFakeRunner();
+    runner.upStdout = `${GRADING_ID}\n`;
+    runner.mounts = item.observed(fx, roots);
+    if (item.replacement === true) {
+      runner.inspect = (_target) => ({
+        status: 0,
+        stdout: JSON.stringify([
+          { Id: GRADING_REPLACEMENT_ID, Image: 'img-1', Mounts: [] },
+        ]),
+        stderr: '',
+      });
+    }
+
+    const caught = captureError(() =>
+      reconcileGradingContainer(
+        fx.loaded,
+        runner,
+        GRADING_SCOPE,
+        roots.mounts,
+        roots.credentials,
+        roots.evidence,
+      ),
+    );
+
+    const error = expectContainerError(caught, item.fragment);
+    expect(error.code).toBe('container_unhealthy');
+    expect(runner.calls.at(-1)).toEqual({
+      command: 'docker',
+      args: ['rm', '-f', GRADING_ID],
+    });
+  }
+});
+
+test('grading lease recovery and cancellation remain state-only after private material removal', () => {
+  const fx = makeScopedFixture();
+  const roots = makeGradingRoots(fx);
+  const job: Pick<JobRecord, 'job_id' | 'credential_scope' | 'container'> = {
+    job_id: 'job-grading-recovery',
+    credential_scope: GRADING_SCOPE,
+    container: {
+      name: 'quorum-appliance',
+      id: GRADING_ID,
+      image_id: 'img-1',
+      mount_signature: 'f'.repeat(64),
+    },
+  };
+  rmSync(roots.credentials, { recursive: true, force: true });
+
+  const lease = gradingLeaseFromJob(job, roots.mounts, null, roots.evidence);
+  expect(lease.id).toBe(GRADING_ID);
+  expect(lease.gradingCredentialRoot).toBeNull();
+  expect(lease.gradingEvidenceMount).toEqual(roots.evidence);
+
+  const runner = new FakeRunner();
+  runner.inspectId = GRADING_ID;
+  runRecordedContainerLifecycle(
+    fx.loaded,
+    runner,
+    { name: lease.name, id: lease.id },
+    'interrupt-process-group',
+    456,
+  );
+  expect(runner.calls.at(-1)).toEqual({
+    command: 'docker',
+    args: ['exec', GRADING_ID, 'bash', '-c', 'kill -INT -- -456'],
+  });
+});
 
 // --- scoped argument construction -------------------------------------------
 

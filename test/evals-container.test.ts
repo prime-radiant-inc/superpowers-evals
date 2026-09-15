@@ -643,6 +643,90 @@ describe('scripts/evals-container', () => {
     }
   });
 
+  test('grading up rejects evidence/output and credential/output overlap in either direction before Docker', () => {
+    const cases = [
+      {
+        label: 'evidence equals output',
+        output: 'output',
+        evidence: 'output',
+        credentials: undefined,
+      },
+      {
+        label: 'evidence nested under output',
+        output: 'output',
+        evidence: 'output/evidence-nested',
+        credentials: undefined,
+      },
+      {
+        label: 'output nested under evidence',
+        output: 'evidence/output-nested',
+        evidence: 'evidence',
+        credentials: undefined,
+      },
+      {
+        label: 'credentials equals output',
+        output: 'output',
+        evidence: 'evidence',
+        credentials: 'output',
+      },
+      {
+        label: 'credentials nested under output',
+        output: 'output',
+        evidence: 'evidence',
+        credentials: 'output/credentials-nested',
+      },
+      {
+        label: 'output nested under credentials',
+        output: 'credentials/output-nested',
+        evidence: 'evidence',
+        credentials: 'credentials',
+      },
+    ] as const;
+
+    for (const item of cases) {
+      const harness = makeHarness();
+      try {
+        const input = join(harness.root, 'input');
+        const output = join(harness.root, item.output);
+        const evidence = join(harness.root, item.evidence);
+        const credentials =
+          item.credentials === undefined
+            ? undefined
+            : join(harness.root, item.credentials);
+        mkdirSync(input, { recursive: true });
+        mkdirSync(output, { recursive: true });
+        mkdirSync(evidence, { recursive: true });
+        if (credentials !== undefined)
+          mkdirSync(credentials, { recursive: true });
+        const superpowersRoot = makeSuperpowersRoot(harness.root);
+        const args = [
+          '--superpowers-root',
+          superpowersRoot,
+          '--grading-input',
+          input,
+          '--grading-output',
+          output,
+          '--grading-evidence',
+          evidence,
+          ...(credentials === undefined
+            ? []
+            : ['--grading-credentials', credentials]),
+          'up',
+        ];
+        const proc = runWrapper(harness, args);
+
+        expect(proc.error).toBeUndefined();
+        expect(proc.status, item.label).not.toBe(0);
+        expect(proc.stderr).toMatch(
+          /grading (evidence|credentials) overlaps grading output/,
+        );
+        expect(dockerLogLines(harness.dockerLog)).toEqual([]);
+      } finally {
+        rmSync(harness.root, { recursive: true, force: true });
+      }
+    }
+  });
+
   test('up creates and enforces a private host results root', () => {
     const harness = makeHarness();
     const results = join(REPO, 'results');

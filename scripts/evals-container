@@ -455,6 +455,12 @@ if [[ "$grading_mode" == true ]]; then
   if paths_overlap "$grading_output" "$grading_input"; then
     die "grading output overlaps retained grading input"
   fi
+  if [[ -n "$grading_evidence" ]] && paths_overlap "$grading_evidence" "$grading_output"; then
+    die "grading evidence overlaps grading output"
+  fi
+  if [[ -n "$grading_credentials" ]] && paths_overlap "$grading_credentials" "$grading_output"; then
+    die "grading credentials overlaps grading output"
+  fi
   if [[ -n "$grading_credentials" ]] && paths_overlap "$grading_credentials" "$grading_input"; then
     die "grading credentials overlap retained grading input"
   fi

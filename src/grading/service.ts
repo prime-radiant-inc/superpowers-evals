@@ -79,6 +79,9 @@ export type GradeRuntime = {
   /** Runtime-only normalized evidence mirror mounted read-only by the
    * grading appliance. Its manifest is private supervisor control data. */
   gradingEvidence?: GradingEvidenceBinding;
+  /** The validated invocation-wide manifest and source selection. */
+  gradingEvidenceManifest?: GradingEvidenceManifest;
+  gradingEvidenceSourcePaths?: readonly string[];
   /** Set only for an appliance grading container. */
   gradingContainer?: boolean;
   initialGauntlet?: {
@@ -392,19 +395,60 @@ export function validateGradingEvidenceManifest(args: {
     assertManifestSourcePath(path);
     return path;
   });
-  if (new Set(selected).size !== selected.length) {
+  assertExactManifestCoverage(manifest, selected);
+  return manifest;
+}
+
+function assertExactManifestCoverage(
+  manifest: GradingEvidenceManifest,
+  selected: readonly string[],
+): void {
+  const normalized = selected.map((path) => {
+    assertManifestSourcePath(path);
+    return path;
+  });
+  if (new Set(normalized).size !== normalized.length) {
     throw gradingEvidenceFault('selected source paths contain duplicates');
   }
   const actual = manifest.inputs.map((entry) => entry.source_path);
   if (
-    actual.length !== selected.length ||
-    actual.some((sourcePath) => !selected.includes(sourcePath))
+    actual.length !== normalized.length ||
+    actual.some((sourcePath) => !normalized.includes(sourcePath))
   ) {
     throw gradingEvidenceFault(
       'manifest source coverage does not exactly match selected sources',
     );
   }
-  return manifest;
+}
+
+function manifestBindingSignature(manifest: GradingEvidenceManifest): string {
+  return JSON.stringify({
+    schema_version: manifest.schema_version,
+    inputs: [...manifest.inputs]
+      .sort((left, right) =>
+        left.source_path < right.source_path
+          ? -1
+          : left.source_path > right.source_path
+            ? 1
+            : 0,
+      )
+      .map((entry) => ({
+        source_path: entry.source_path,
+        evidence_path: entry.evidence_path,
+        sha256: entry.sha256,
+      })),
+  });
+}
+
+function assertManifestBindingUnchanged(
+  expected: GradingEvidenceManifest,
+  observed: GradingEvidenceManifest,
+): void {
+  if (
+    manifestBindingSignature(expected) !== manifestBindingSignature(observed)
+  ) {
+    throw gradingEvidenceFault('manifest binding changed during grading');
+  }
 }
 
 /** Verify one prepared durable snapshot against its read-only mirror entry. */
@@ -413,18 +457,26 @@ export function verifyGradingEvidenceMirror(args: {
   readonly sourcePath: string;
   readonly input: GradingInput;
   readonly manifest?: GradingEvidenceManifest;
+  readonly sourcePaths?: readonly string[];
 }): string {
   const root = assertGradingEvidenceRoot(args.binding.root);
+  const sourcePaths = args.sourcePaths ?? [args.sourcePath];
+  const observed = validateGradingEvidenceManifest({
+    ...args.binding,
+    sourcePaths,
+  });
   const manifest =
     args.manifest === undefined
-      ? validateGradingEvidenceManifest({
-          ...args.binding,
-          sourcePaths: [args.sourcePath],
-        })
-      : validateGradingEvidenceManifestEntries(
-          root,
-          GradingEvidenceManifestSchema.parse(args.manifest),
-        );
+      ? observed
+      : (() => {
+          const parsed = validateGradingEvidenceManifestEntries(
+            root,
+            GradingEvidenceManifestSchema.parse(args.manifest),
+          );
+          assertExactManifestCoverage(parsed, sourcePaths);
+          assertManifestBindingUnchanged(parsed, observed);
+          return observed;
+        })();
   const entry = manifest.inputs.find(
     (candidate) => candidate.source_path === args.sourcePath,
   );
@@ -1240,11 +1292,31 @@ export async function runPreparedGrade(
     );
   }
   assertLogicalEvidence(prepared.input.root, prepared.input.files);
+  const gradingEvidenceSourcePaths = runtime.gradingEvidenceSourcePaths ?? [
+    prepared.allocation.sourcePath,
+  ];
+  let gradingEvidenceManifest: GradingEvidenceManifest | undefined;
   if (runtime.gradingEvidence !== undefined) {
+    const observedManifest = validateGradingEvidenceManifest({
+      ...runtime.gradingEvidence,
+      sourcePaths: gradingEvidenceSourcePaths,
+    });
+    if (runtime.gradingEvidenceManifest !== undefined) {
+      assertManifestBindingUnchanged(
+        runtime.gradingEvidenceManifest,
+        observedManifest,
+      );
+    }
+    // Bind the checker to the manifest actually observed immediately before
+    // admission. A caller-provided copy is only an assertion of that binding;
+    // it never replaces the no-follow reread of supervisor state.
+    gradingEvidenceManifest = observedManifest;
     verifyGradingEvidenceMirror({
       binding: runtime.gradingEvidence,
       sourcePath: prepared.allocation.sourcePath,
       input: prepared.input,
+      manifest: gradingEvidenceManifest,
+      sourcePaths: gradingEvidenceSourcePaths,
     });
   }
   const admission =
@@ -1259,6 +1331,10 @@ export async function runPreparedGrade(
           binding: runtime.gradingEvidence,
           sourcePath: frozen.allocation.sourcePath,
           input: frozen.input,
+          ...(gradingEvidenceManifest === undefined
+            ? {}
+            : { manifest: gradingEvidenceManifest }),
+          sourcePaths: gradingEvidenceSourcePaths,
         });
   // Keep the durable grade snapshot under its allocation, while checking it
   // before any checker launch. The read-only mirror is independently checked
@@ -1413,10 +1489,19 @@ export async function runPreparedGrade(
     try {
       assertLogicalEvidence(frozen.input.root, frozen.input.files);
       if (runtime.gradingEvidence !== undefined) {
+        const postManifest = validateGradingEvidenceManifest({
+          ...runtime.gradingEvidence,
+          sourcePaths: gradingEvidenceSourcePaths,
+        });
+        if (gradingEvidenceManifest !== undefined) {
+          assertManifestBindingUnchanged(gradingEvidenceManifest, postManifest);
+        }
         verifyGradingEvidenceMirror({
           binding: runtime.gradingEvidence,
           sourcePath: frozen.allocation.sourcePath,
           input: frozen.input,
+          manifest: postManifest,
+          sourcePaths: gradingEvidenceSourcePaths,
         });
       }
     } catch (error: unknown) {
@@ -1671,6 +1756,12 @@ export async function gradeRetainedRuns(args: {
     ...(args.gradingEvidence === undefined
       ? {}
       : { gradingEvidence: args.gradingEvidence }),
+    ...(gradingManifest === undefined
+      ? {}
+      : { gradingEvidenceManifest: gradingManifest }),
+    ...(args.gradingEvidence === undefined
+      ? {}
+      : { gradingEvidenceSourcePaths: [...selected] }),
     ...(args.gradingContainer === undefined
       ? {}
       : { gradingContainer: args.gradingContainer }),
@@ -1684,6 +1775,7 @@ export async function gradeRetainedRuns(args: {
             binding: args.gradingEvidence,
             sourcePath: item.prepared.allocation.sourcePath,
             input: item.prepared.input,
+            sourcePaths: selected,
             ...(gradingManifest === undefined
               ? {}
               : { manifest: gradingManifest }),

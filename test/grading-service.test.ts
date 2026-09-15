@@ -3,19 +3,25 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import type { GradingCredentialScope } from '../src/appliance/types.ts';
 import type { PreparedGrade } from '../src/contracts/grading.ts';
 import { deleteProcessEnv, setProcessEnv } from '../src/env.ts';
+import { evidenceDigest } from '../src/grading/files.ts';
 import type { RoleRecordStore } from '../src/grading/gauntlet.ts';
-import { prepareConversationInput } from '../src/grading/input.ts';
+import {
+  prepareConversationInput,
+  prepareRetainedInput,
+} from '../src/grading/input.ts';
 import { parseRubric } from '../src/grading/recipe.ts';
 import { gradeRetainedRuns, runPreparedGrade } from '../src/grading/service.ts';
-import { allocateInitialGrade } from '../src/grading/store.ts';
+import { allocateGrade, allocateInitialGrade } from '../src/grading/store.ts';
 import { createGradingFixture } from './grading-fixture.ts';
 
 const CLI = join(import.meta.dir, '..', 'src', 'cli', 'index.ts');
@@ -108,6 +114,183 @@ function passChecker(): string {
     'process.stdout.write(JSON.stringify({ schema_version: 1, invocation_id: input.invocation_id, check_id: input.check_id, criteria }));',
   ].join('\n');
 }
+
+function deterministicGradingScope(): GradingCredentialScope {
+  return {
+    schemaVersion: 1,
+    kind: 'grading',
+    agent: null,
+    oauth: null,
+    checks: [
+      {
+        check_id: 'check-001',
+        credential: null,
+        api_key_env: null,
+        api: null,
+        model: null,
+        endpoint: null,
+      },
+    ],
+  };
+}
+
+function directMirror(
+  fixture: ReturnType<typeof createGradingFixture>,
+  input: PreparedGrade['input'],
+): { root: string; sourcePath: string } {
+  const root = join(fixture.root, 'direct-evidence-mirror');
+  const sourcePath = resolve(fixture.runDir);
+  mkdirSync(root, { recursive: true });
+  cpSync(input.root, join(root, 'source'), { recursive: true });
+  writeFileSync(
+    join(root, 'manifest.json'),
+    `${JSON.stringify({
+      schema_version: 1,
+      inputs: [
+        {
+          source_path: sourcePath,
+          evidence_path: 'source',
+          sha256: evidenceDigest(input.files),
+        },
+      ],
+    })}\n`,
+  );
+  return { root, sourcePath };
+}
+
+function directPreparedGrade(
+  fixture: ReturnType<typeof createGradingFixture>,
+  checker: string,
+): { prepared: PreparedGrade; mirror: { root: string; sourcePath: string } } {
+  const allocation = allocateGrade(fixture.gradesRoot, fixture.runDir);
+  const input = prepareRetainedInput(fixture.runDir, allocation);
+  const rubricBytes = readFileSync(fixture.rubricPath, 'utf8');
+  const rubric = parseRubric(rubricBytes);
+  const recipe = {
+    schema_version: 1 as const,
+    name: 'direct-container-grading',
+    rubric: fixture.rubricPath,
+    checks: [
+      {
+        id: 'check-001',
+        checker,
+        criteria: ['criterion-001', 'criterion-002'],
+        timeout_seconds: 5,
+        config: {},
+      },
+    ],
+  };
+  const source = readFileSync(checker);
+  const prepared: PreparedGrade = {
+    allocation,
+    input,
+    rubric,
+    recipe,
+    recipePath: join(fixture.root, 'direct-container-grading.yaml'),
+    recipeBytes: 'direct container grading recipe\n',
+    implementations: [
+      {
+        check_id: 'check-001',
+        kind: 'executable',
+        path: checker,
+        sha256: hash(source),
+        source_revision: null,
+        runtime_version: 'bun-test',
+      },
+    ],
+    connections: { 'check-001': null },
+  };
+  return { prepared, mirror: directMirror(fixture, input) };
+}
+
+function mutationCheckerSource(
+  kind: 'durable' | 'mirror' | 'manifest',
+): string {
+  const mutation =
+    kind === 'durable'
+      ? "await Bun.write(join(process.env.DURABLE_ROOT, 'output/coding-agent-workdir/review.txt'), 'tampered durable\\n');"
+      : kind === 'mirror'
+        ? "await Bun.write(join(input.evidence_root, 'output/coding-agent-workdir/review.txt'), 'tampered mirror\\n');"
+        : [
+            "const manifestPath = join(process.env.MIRROR_ROOT, 'manifest.json');",
+            'const manifest = JSON.parse(await Bun.file(manifestPath).text());',
+            "manifest.inputs[0].evidence_path = 'alternate';",
+            'await Bun.write(manifestPath, JSON.stringify(manifest));',
+          ].join('\n');
+  return [
+    "import { join } from 'node:path';",
+    'const input = JSON.parse(await Bun.file(process.env.QUORUM_CHECK_INPUT).text());',
+    mutation,
+    'const evidence = input.inventory.find((file) => file.path.endsWith("review.txt"));',
+    'const criteria = input.criteria.map((criterion) => ({ criterion_id: criterion.criterion_id, verdict: "pass", observation: "mutation fixture", basis: "mutation fixture", limitations: "", evidence: [{ kind: "input", path: evidence.path }] }));',
+    'process.stdout.write(JSON.stringify({ schema_version: 1, invocation_id: input.invocation_id, check_id: input.check_id, criteria }));',
+  ].join('\n');
+}
+
+async function runDirectContainerMutation(
+  kind: 'durable' | 'mirror' | 'manifest',
+): Promise<Awaited<ReturnType<typeof runPreparedGrade>>> {
+  const fixture = createGradingFixture();
+  const checker = writeChecker(
+    fixture,
+    `${kind}-mutation.mjs`,
+    mutationCheckerSource(kind),
+  );
+  const { prepared, mirror } = directPreparedGrade(fixture, checker);
+  if (kind === 'manifest') {
+    cpSync(join(mirror.root, 'source'), join(mirror.root, 'alternate'), {
+      recursive: true,
+    });
+  }
+  const environment: Record<string, string> = {
+    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+    HOME: '/tmp',
+    ...(kind === 'durable'
+      ? { DURABLE_ROOT: prepared.input.root }
+      : { MIRROR_ROOT: mirror.root }),
+  };
+  try {
+    return await runPreparedGrade(prepared, {
+      gauntletBin: 'gauntlet',
+      envForCheck: () => environment,
+      connectionForCheck: () => null,
+      signal: new AbortController().signal,
+      gradingCredentialScope: deterministicGradingScope(),
+      gradingEvidence: { root: mirror.root },
+      gradingContainer: true,
+      gradingEvidenceSourcePaths: [mirror.sourcePath],
+    });
+  } finally {
+    fixture.cleanup();
+  }
+}
+
+test('container-mode grading rejects mutation of the durable retained snapshot', async () => {
+  const outcome = await runDirectContainerMutation('durable');
+  expect(outcome.grade.checks[0]?.status).toBe('errored');
+  expect(outcome.grade.checks[0]?.error).toContain(
+    'retained evidence changed during check-001',
+  );
+  expect(outcome.stopCause).toBe('evidence_mutation');
+});
+
+test('container-mode grading rejects mutation of the read-only evidence mirror', async () => {
+  const outcome = await runDirectContainerMutation('mirror');
+  expect(outcome.grade.checks[0]?.status).toBe('errored');
+  expect(outcome.grade.checks[0]?.error).toContain(
+    'retained evidence changed during check-001',
+  );
+  expect(outcome.stopCause).toBe('evidence_mutation');
+});
+
+test('container-mode grading rejects a manifest rebinding after checker execution', async () => {
+  const outcome = await runDirectContainerMutation('manifest');
+  expect(outcome.grade.checks[0]?.status).toBe('errored');
+  expect(outcome.grade.checks[0]?.error).toContain(
+    'manifest binding changed during grading',
+  );
+  expect(outcome.stopCause).toBe('evidence_mutation');
+});
 
 test('grades the same retained fixture twice without changing source bytes', async () => {
   const fixture = createGradingFixture();
