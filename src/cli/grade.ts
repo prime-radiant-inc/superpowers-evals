@@ -1,6 +1,8 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import type { GradingCredentialScope } from '../appliance/types.ts';
 import { GradeRecordSchema } from '../contracts/grading.ts';
+import { getEnv } from '../env.ts';
 import { listGradeHistory } from '../grading/history.ts';
 import { gradingExitCode } from '../grading/recipe.ts';
 import { gradeRetainedRuns } from '../grading/service.ts';
@@ -12,6 +14,8 @@ export type GradeCommandOptions = {
   readonly gradesRoot: string;
   readonly credentialsFile?: string;
   readonly gauntletBin?: string;
+  readonly gradingCredentialScope?: GradingCredentialScope;
+  readonly gradingCredentialsDir?: string;
 };
 
 export type GradesCommandOptions = {
@@ -39,6 +43,42 @@ function credentialsPath(explicit: string | undefined): string {
 
 function gauntletBinary(explicit: string | undefined): string {
   return explicit ?? 'gauntlet';
+}
+
+function gradingContainerOptions(): {
+  readonly gradingContainer?: boolean;
+  readonly gradingEvidence?: {
+    readonly root: string;
+    readonly manifestPath: string;
+  };
+  readonly gradingCredentialsDir?: string;
+} {
+  const marker = getEnv('QUORUM_GRADING_CONTAINER');
+  const manifest = getEnv('QUORUM_GRADING_EVIDENCE_MANIFEST');
+  const credentials = getEnv('QUORUM_GRADING_CREDENTIALS_DIR');
+  if (marker !== undefined && marker !== '1') {
+    throw new Error('invalid QUORUM_GRADING_CONTAINER marker');
+  }
+  if (marker === undefined) {
+    if (manifest !== undefined || credentials !== undefined) {
+      throw new Error(
+        'grading container controls require QUORUM_GRADING_CONTAINER=1',
+      );
+    }
+    return {};
+  }
+  if (manifest === undefined || !manifest.startsWith('/')) {
+    throw new Error(
+      'grading container mode requires QUORUM_GRADING_EVIDENCE_MANIFEST',
+    );
+  }
+  return {
+    gradingContainer: true,
+    gradingEvidence: { root: dirname(manifest), manifestPath: manifest },
+    ...(credentials === undefined
+      ? {}
+      : { gradingCredentialsDir: credentials }),
+  };
 }
 
 /** Recognize only an explicitly named grade directory or grade.json path. */
@@ -87,6 +127,7 @@ export async function gradeCommand(
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   try {
+    const container = gradingContainerOptions();
     const grades = await gradeRetainedRuns({
       runPaths: [...runPaths],
       recipePath: resolve(options.grader),
@@ -94,6 +135,13 @@ export async function gradeCommand(
       credentialsPath: credentialsPath(options.credentialsFile),
       gauntletBin: gauntletBinary(options.gauntletBin),
       signal: controller.signal,
+      ...(options.gradingCredentialScope === undefined
+        ? {}
+        : { gradingCredentialScope: options.gradingCredentialScope }),
+      ...(options.gradingCredentialsDir === undefined
+        ? {}
+        : { gradingCredentialsDir: options.gradingCredentialsDir }),
+      ...container,
     });
     for (const grade of grades) {
       process.stdout.write(

@@ -62,6 +62,13 @@ case "$1" in
         : > "$EVALS_CONTAINER_FAKE_RESULTS_HOST_DIR/$probe_name"
       fi
     fi
+    if [[ "\${3:-}" == "bash" && "\${4:-}" == "-lc" && "\${5:-}" == *"grades_dir=/run/quorum/grading-output"* && "\${5:-}" =~ (\\.evals-container-grading-probe\\.[A-Za-z0-9._-]+) ]]; then
+      probe_name="\${BASH_REMATCH[1]}"
+      if [[ "\${EVALS_CONTAINER_GRADING_OUTPUT_HOST_VISIBLE_FAIL:-}" != true && -n "\${EVALS_CONTAINER_FAKE_GRADING_OUTPUT_DIR:-}" ]]; then
+        mkdir -p "$EVALS_CONTAINER_FAKE_GRADING_OUTPUT_DIR"
+        : > "$EVALS_CONTAINER_FAKE_GRADING_OUTPUT_DIR/$probe_name"
+      fi
+    fi
     exit 0
     ;;
   ps)
@@ -549,6 +556,88 @@ describe('scripts/evals-container', () => {
         mountForTarget(args, '/workspace/evals/results'),
         join(REPO, 'results'),
       );
+    } finally {
+      rmSync(harness.root, { recursive: true, force: true });
+    }
+  });
+
+  test('grading up mounts evidence, input, code, and results read-only with only output writable', () => {
+    const harness = makeHarness();
+    const input = join(harness.root, 'grading-input');
+    const output = join(harness.root, 'grading-output');
+    const evidence = join(harness.root, 'grading-evidence');
+    mkdirSync(input);
+    mkdirSync(output);
+    mkdirSync(evidence);
+    harness.env['EVALS_CONTAINER_FAKE_GRADING_OUTPUT_DIR'] = output;
+    try {
+      const superpowersRoot = makeSuperpowersRoot(harness.root);
+      const proc = runWrapper(harness, [
+        '--superpowers-root',
+        superpowersRoot,
+        '--grading-input',
+        input,
+        '--grading-output',
+        output,
+        '--grading-evidence',
+        evidence,
+        'up',
+      ]);
+
+      expect(proc.error).toBeUndefined();
+      expect(proc.status).toBe(0);
+      const args = dockerCommand(harness.dockerLog, 'run');
+      for (const target of [
+        '/workspace/evals',
+        '/workspace/superpowers',
+        '/workspace/evals/results',
+        '/run/quorum/grading-input',
+        '/run/quorum/grading-evidence',
+      ]) {
+        expectReadonly(mountForTarget(args, target));
+      }
+      expectReadonly(mountForTarget(args, '/etc/passwd'));
+      expect(mountForTarget(args, '/run/quorum/grading-output')).not.toContain(
+        'readonly',
+      );
+      expect(envValue(args, 'QUORUM_GRADING_CONTAINER')).toBe('1');
+      expect(envValue(args, 'QUORUM_GRADING_EVIDENCE_MANIFEST')).toBe(
+        '/run/quorum/grading-evidence/manifest.json',
+      );
+      expect(mountArgs(args).some((mount) => mount.includes('/auth/'))).toBe(
+        false,
+      );
+      expect(
+        mountArgs(args).some((mount) =>
+          mount.includes('/run/evals/credentials.env'),
+        ),
+      ).toBe(false);
+    } finally {
+      rmSync(harness.root, { recursive: true, force: true });
+    }
+  });
+
+  test('grading up rejects an input/output overlap before Docker', () => {
+    const harness = makeHarness();
+    const input = join(harness.root, 'grading-input');
+    const output = join(input, 'nested-output');
+    mkdirSync(output, { recursive: true });
+    try {
+      const superpowersRoot = makeSuperpowersRoot(harness.root);
+      const proc = runWrapper(harness, [
+        '--superpowers-root',
+        superpowersRoot,
+        '--grading-input',
+        input,
+        '--grading-output',
+        output,
+        'up',
+      ]);
+
+      expect(proc.error).toBeUndefined();
+      expect(proc.status).not.toBe(0);
+      expect(proc.stderr).toContain('overlaps retained grading input');
+      expect(dockerLogLines(harness.dockerLog)).toEqual([]);
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }

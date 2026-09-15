@@ -58,7 +58,29 @@ export interface LiveCredentialScope {
   readonly oauth: OAuthProjection | null;
 }
 
-export type CredentialScope = EmptyCredentialScope | LiveCredentialScope;
+export interface GradingCredentialCheck {
+  readonly check_id: string;
+  readonly credential: string | null;
+  /** Approved source name in the private bundle; never a secret value. */
+  readonly api_key_env: string | null;
+  readonly api: Credential['api'] | null;
+  readonly model: string | null;
+  readonly endpoint: string | null;
+}
+
+/** Closed grading authority: checker metadata only, with no subject identity. */
+export interface GradingCredentialScope {
+  readonly schemaVersion: 1;
+  readonly kind: 'grading';
+  readonly agent: null;
+  readonly oauth: null;
+  readonly checks: readonly GradingCredentialCheck[];
+}
+
+export type CredentialScope =
+  | EmptyCredentialScope
+  | LiveCredentialScope
+  | GradingCredentialScope;
 
 export interface ResolvedCredentialSelection {
   readonly scope: LiveCredentialScope;

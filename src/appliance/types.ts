@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { CREDENTIAL_APIS, EnvVarNameSchema } from '../contracts/credential.ts';
+import { RelativePathSchema, Sha256Schema } from '../contracts/grading.ts';
 import { ApplianceErrorCodeSchema } from './errors.ts';
 
 export const GraderModelSchema = z
@@ -71,9 +73,174 @@ const LiveCredentialScopeSchema = z.object({
   oauth: OAuthProjectionSchema.nullable(),
 });
 
+// A grading job carries only the checker identities selected by its frozen
+// recipe. It deliberately has no Coding-Agent identity and no OAuth mount:
+// making a grading job look like a live subject run would widen its authority
+// to unrelated subject credentials.
+const GradingCheckIdSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, 'expected a safe checker id');
+
+const GradingCredentialCheckSchema = z
+  .object({
+    check_id: GradingCheckIdSchema,
+    credential: z.string().min(1).nullable(),
+    // This is an approved source NAME in the blessed bundle, never a secret
+    // value. EnvVarNameSchema rejects values such as `fixture-key` and keeps
+    // the transport's public scope free of credential material.
+    api_key_env: EnvVarNameSchema.refine(
+      (name) => name !== 'OBOL_PRICING_DIR',
+      'grading credential source cannot override protected runtime environment: OBOL_PRICING_DIR',
+    ).nullable(),
+    api: z.enum(CREDENTIAL_APIS).nullable(),
+    model: z.string().min(1).nullable(),
+    endpoint: z.string().min(1).nullable(),
+  })
+  .strict()
+  .superRefine((check, ctx) => {
+    if (check.credential === null) {
+      if (
+        check.api_key_env !== null ||
+        check.api !== null ||
+        check.model !== null ||
+        check.endpoint !== null
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            'credential-free grading checks must carry null credential metadata',
+        });
+      }
+      return;
+    }
+    if (
+      check.api_key_env === null ||
+      check.api === null ||
+      check.model === null
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'credentialed grading checks require an API-key source name, API, and model',
+      });
+    }
+  });
+
+export const GradingCredentialScopeSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    kind: z.literal('grading'),
+    agent: z.null(),
+    oauth: z.null(),
+    checks: z
+      .array(GradingCredentialCheckSchema)
+      .readonly()
+      .superRefine((checks, ctx) => {
+        const seen = new Set<string>();
+        checks.forEach((check, index) => {
+          if (seen.has(check.check_id)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: [index, 'check_id'],
+              message: `duplicate grading check id: ${check.check_id}`,
+            });
+          }
+          seen.add(check.check_id);
+        });
+      }),
+  })
+  .strict();
+export type GradingCredentialScope = z.infer<
+  typeof GradingCredentialScopeSchema
+>;
+
+export const GradingMountsSchema = z
+  .object({
+    inputHostRoot: z.string().min(1),
+    inputContainerRoot: z.string().min(1),
+    gradesHostRoot: z.string().min(1),
+    gradesContainerRoot: z.string().min(1),
+  })
+  .strict()
+  .superRefine((mounts, ctx) => {
+    for (const [name, value] of Object.entries(mounts)) {
+      if (!value.startsWith('/') || value.includes('\0')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [name],
+          message: 'grading mount roots must be absolute paths without NUL',
+        });
+      }
+    }
+  });
+export type GradingMounts = z.infer<typeof GradingMountsSchema>;
+
+/** Internal grading-only mount for the normalized evidence mirror. The
+ * public GradingMounts shape intentionally remains the exact four retained
+ * input/output fields used by the job request. */
+export const GradingEvidenceMountSchema = z
+  .object({
+    evidenceHostRoot: z.string().min(1),
+    evidenceContainerRoot: z.string().min(1),
+  })
+  .strict()
+  .superRefine((mount, ctx) => {
+    if (
+      !mount.evidenceHostRoot.startsWith('/') ||
+      mount.evidenceHostRoot.includes('\0')
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['evidenceHostRoot'],
+        message: 'grading evidence root must be absolute without NUL',
+      });
+    }
+    if (
+      !mount.evidenceContainerRoot.startsWith('/') ||
+      mount.evidenceContainerRoot.includes('\0')
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['evidenceContainerRoot'],
+        message: 'grading evidence container root must be absolute without NUL',
+      });
+    }
+  });
+export type GradingEvidenceMount = z.infer<typeof GradingEvidenceMountSchema>;
+
+/** Private supervisor manifest binding each translated source to its
+ * normalized evidence mirror and digest. This is never part of a public
+ * checker or grade record. */
+export const GradingEvidenceManifestSchema = z
+  .object({
+    schema_version: z.literal(1),
+    inputs: z
+      .array(
+        z
+          .object({
+            source_path: z.string().min(1),
+            evidence_path: RelativePathSchema,
+            sha256: Sha256Schema,
+          })
+          .strict(),
+      )
+      .readonly(),
+  })
+  .strict();
+export type GradingEvidenceManifest = z.infer<
+  typeof GradingEvidenceManifestSchema
+>;
+
+export interface GradingCredentialMaterial {
+  readonly scope: GradingCredentialScope;
+  readonly privateRoot: string;
+  readonly checkerEnvFiles: Record<string, string>;
+}
+
 export const CredentialScopeSchema = z.discriminatedUnion('kind', [
   EmptyCredentialScopeSchema,
   LiveCredentialScopeSchema,
+  GradingCredentialScopeSchema,
 ]);
 
 export const ApplianceConfigSchema = z.object({
@@ -347,6 +514,162 @@ export const ProvenanceRecordSchema = z
   );
 export type ProvenanceRecord = z.infer<typeof ProvenanceRecordSchema>;
 
+// Grading provenance is a separate variant because retained deterministic
+// jobs may legitimately have no blessed bundle.  Its mount block records
+// source/destination identity and access mode, while the private credential
+// root remains an opaque destination fact: secret file paths and values never
+// become public provenance.
+const GradingProvenanceMountSchema = z
+  .object({
+    source: z.string().min(1),
+    destination: z.string().min(1),
+    read_only: z.boolean(),
+  })
+  .strict();
+
+const GradingProvenanceCredentialMountSchema = z
+  .object({
+    source: z.literal('private'),
+    destination: z.literal('/run/quorum/grading-credentials'),
+    read_only: z.literal(true),
+  })
+  .strict();
+
+export const GradingProvenanceRecordSchema = z
+  .object({
+    schema_version: z.literal(1),
+    kind: z.literal('grading'),
+    job_id: z.string(),
+    created_at: z.string(),
+    recipe: z.object({
+      path: z.string().min(1),
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      name: z.string().min(1),
+      checks: z.array(z.unknown()).readonly(),
+    }),
+    sources: z
+      .array(
+        z.object({
+          key: z.string().min(1),
+          path: z.string().min(1),
+          run_id: z.string().nullable(),
+          mode: z.enum(['conversation', 'legacy']),
+          sha256: z.string().regex(/^[a-f0-9]{64}$/),
+        }),
+      )
+      .readonly(),
+    checkers: z
+      .array(
+        z.object({
+          check_id: z.string().min(1),
+          kind: z.enum(['gauntlet-assess', 'executable']),
+          path: z.string().min(1),
+          sha256: z.string().regex(/^[a-f0-9]{64}$/),
+          source_revision: z.string().nullable(),
+          runtime_version: z.string().min(1),
+        }),
+      )
+      .readonly(),
+    container: JobContainerSchema.extend({
+      code_mounts_read_only: z.literal(true),
+      grading_mounts: GradingMountsSchema,
+      grading_evidence_mount: GradingEvidenceMountSchema.nullable(),
+      grading_credentials_mount:
+        GradingProvenanceCredentialMountSchema.nullable(),
+    }),
+    mounts: z.object({
+      input: GradingProvenanceMountSchema.extend({
+        destination: z.literal('/run/quorum/grading-input'),
+        read_only: z.literal(true),
+      }),
+      output: GradingProvenanceMountSchema.extend({
+        destination: z.literal('/run/quorum/grading-output'),
+        read_only: z.literal(false),
+      }),
+      code: GradingProvenanceMountSchema.extend({
+        destination: z.literal('/workspace/evals'),
+        read_only: z.literal(true),
+      }),
+      superpowers: GradingProvenanceMountSchema.extend({
+        destination: z.literal('/workspace/superpowers'),
+        read_only: z.literal(true),
+      }),
+      results: GradingProvenanceMountSchema.extend({
+        destination: z.literal('/workspace/evals/results'),
+        read_only: z.literal(true),
+      }),
+      evidence: GradingProvenanceMountSchema.extend({
+        destination: z.literal('/run/quorum/grading-evidence'),
+        read_only: z.literal(true),
+      }).nullable(),
+      credentials: GradingProvenanceCredentialMountSchema.nullable(),
+    }),
+    credential_bundle: z
+      .object({
+        name: z.literal('blessed'),
+        bundle_id: z.string(),
+      })
+      .nullable(),
+    credential_scope: GradingCredentialScopeSchema,
+    tool_versions_path: z.string().nullable(),
+    tool_versions_text: z.string().nullable(),
+    requester: z.object({
+      agent: z.string().nullable().optional(),
+      thread: z.string().nullable().optional(),
+      task: z.string().nullable().optional(),
+      host_user: z.string(),
+      remote_identity: z.string(),
+    }),
+    command_argv: z.array(z.string()),
+  })
+  .strict()
+  .superRefine((record, ctx) => {
+    const hasCredentialMaterial = record.credential_scope.checks.some(
+      (check) => check.credential !== null,
+    );
+    if (hasCredentialMaterial !== (record.credential_bundle !== null)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['credential_bundle'],
+        message:
+          'grading credential bundle identity must match whether checker material is selected',
+      });
+    }
+    const hasCredentialMount =
+      record.container.grading_credentials_mount !== null &&
+      record.mounts.credentials !== null;
+    if (hasCredentialMaterial !== hasCredentialMount) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['mounts', 'credentials'],
+        message:
+          'grading credential mount presence must match selected checker material',
+      });
+    }
+    if (
+      record.container.grading_evidence_mount === null ||
+      record.mounts.evidence === null
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['mounts', 'evidence'],
+        message:
+          'grading provenance requires the read-only normalized evidence mount',
+      });
+    }
+  })
+  .refine(
+    (record) =>
+      record.tool_versions_path !== null || record.tool_versions_text !== null,
+    {
+      message: 'tool_versions_path or tool_versions_text is required',
+      path: ['tool_versions_path'],
+    },
+  );
+export type GradingProvenanceRecord = z.infer<
+  typeof GradingProvenanceRecordSchema
+>;
+
 // Provenance for an imported run. `kind` discriminates it from a live record,
 // which has no such field, so provenance written before this existed still
 // parses unchanged.
@@ -376,6 +699,7 @@ export type ImportedProvenanceRecord = z.infer<
 export const AnyProvenanceRecordSchema = z.union([
   ImportedProvenanceRecordSchema,
   ProvenanceRecordSchema,
+  GradingProvenanceRecordSchema,
 ]);
 
 // The structural half of a loaded appliance config: everything read and

@@ -49,7 +49,11 @@ import {
 } from '../credentials/scope.ts';
 import { ApplianceError } from './errors.ts';
 import { assertNoFollowDirChain, assertRealDirNoFollow } from './safe-fs.ts';
-import type { ApplianceConfig, LoadedApplianceConfig } from './types.ts';
+import type {
+  ApplianceConfig,
+  GradingCredentialScope,
+  LoadedApplianceConfig,
+} from './types.ts';
 
 export {
   COPILOT_SUPERVISOR_ENV_NAMES,
@@ -61,6 +65,18 @@ export {
 export interface ProjectedAuthMount {
   readonly name: 'codex' | 'gemini' | 'kimi' | 'pi';
   readonly path: string;
+}
+
+/**
+ * Grading scope is intentionally a sibling authority, never a live scoped
+ * material shape. Keeping this guard beside the live projector makes the
+ * boundary explicit for callers that accept the shared CredentialScope
+ * union: grading must use the private JSON transport and retained mounts.
+ */
+export function isGradingCredentialScope(
+  scope: import('../credentials/scope.ts').CredentialScope,
+): scope is GradingCredentialScope {
+  return scope.kind === 'grading';
 }
 
 export interface EmptyStagedCredentialMaterial {

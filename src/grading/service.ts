@@ -1,6 +1,14 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { readPinnedNoFollowFile } from '../appliance/credential-scope.ts';
+import { assertRealDirNoFollow } from '../appliance/safe-fs.ts';
+import {
+  CredentialScopeSchema,
+  type GradingCredentialScope,
+  type GradingEvidenceManifest,
+  GradingEvidenceManifestSchema,
+} from '../appliance/types.ts';
 import { renderGrade } from '../cli/render-grade.ts';
 import { GauntletRoleRecordSchema } from '../contracts/conversation.ts';
 import type {
@@ -27,7 +35,12 @@ import { loadCredentialsFile } from '../credentials/file.ts';
 import { envSnapshot } from '../env.ts';
 import { projectCheckerCredential } from './credentials.ts';
 import { type CheckContext, runExecutableCheck } from './executable.ts';
-import { assertLogicalEvidence, copyRegularFiles } from './files.ts';
+import {
+  assertContainedDirectoryPath,
+  assertLogicalEvidence,
+  copyRegularFiles,
+  evidenceDigest,
+} from './files.ts';
 import {
   type GauntletCheckExecution,
   type GradingStopCause,
@@ -60,6 +73,14 @@ export type GradeRuntime = {
   envForCheck(check: RecipeCheck): Record<string, string>;
   connectionForCheck(check: RecipeCheck): CheckerInput['connection'];
   signal: AbortSignal;
+  /** Grading-only frozen scope and private JSON transport directory. */
+  gradingCredentialScope?: GradingCredentialScope;
+  gradingCredentialsDir?: string;
+  /** Runtime-only normalized evidence mirror mounted read-only by the
+   * grading appliance. Its manifest is private supervisor control data. */
+  gradingEvidence?: GradingEvidenceBinding;
+  /** Set only for an appliance grading container. */
+  gradingContainer?: boolean;
   initialGauntlet?: {
     roleStore: RoleRecordStore;
     outputDir: string;
@@ -97,6 +118,11 @@ type PreparedRuntime = {
 type ContractProbeFailure = { error: string; cleanupComplete: boolean };
 
 type GlobalStop = { cause: GradingStopCause; error: string };
+
+export type GradingEvidenceBinding = {
+  readonly root: string;
+  readonly manifestPath?: string;
+};
 
 type PreparedAdmission = {
   prepared: PreparedGrade;
@@ -152,6 +178,366 @@ const CHECK_ENV_NAMES = [
   'BUN_INSTALL',
   'NODE_PATH',
 ] as const;
+
+const GRADING_CHECK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function parseGradingScope(
+  scope: GradingCredentialScope,
+): GradingCredentialScope {
+  const parsed = CredentialScopeSchema.parse(scope);
+  if (parsed.kind !== 'grading') {
+    throw new Error(
+      `grading credential transport requires a grading scope, got ${parsed.kind}`,
+    );
+  }
+  return parsed;
+}
+
+/**
+ * Read one checker projection from the private grading transport.  The
+ * caller supplies the frozen scope, so a checker cannot select a different
+ * file by inventing an ID.  Descriptor-relative no-follow reads ensure a
+ * replacement file or intermediate symlink is refused before its bytes are
+ * parsed.  The directory path is runtime-only and is never placed in a
+ * CheckerInput or passed through the checker environment.
+ */
+export function readGradingCredentialEnvironment(args: {
+  directory: string;
+  scope: GradingCredentialScope;
+  checkId: string;
+}): Record<string, string> {
+  if (!/^\//.test(args.directory) || args.directory.includes('\0')) {
+    throw new Error('grading credential transport directory must be absolute');
+  }
+  const scope = parseGradingScope(args.scope);
+  if (!GRADING_CHECK_ID.test(args.checkId)) {
+    throw new Error(
+      `grading checker id is not a safe credential transport filename: ${args.checkId}`,
+    );
+  }
+  const selected = scope.checks.filter(
+    (check) => check.check_id === args.checkId,
+  );
+  if (selected.length !== 1) {
+    throw new Error(
+      `grading credential transport is not bound to frozen checker '${args.checkId}'`,
+    );
+  }
+  const check = selected[0];
+  if (check === undefined) {
+    throw new Error(
+      `grading credential transport is not bound to frozen checker '${args.checkId}'`,
+    );
+  }
+  if (check.credential === null) return {};
+  const body = readPinnedNoFollowFile(
+    args.directory,
+    [`${args.checkId}.json`],
+    `grading checker credential ${args.checkId}`,
+    true,
+  );
+  if (body === null) {
+    throw new Error(
+      `grading checker credential transport is missing for '${args.checkId}'`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    throw new Error(
+      `grading checker credential transport is not valid JSON for '${args.checkId}'`,
+    );
+  }
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    Array.isArray(parsed) ||
+    Object.keys(parsed).length !== 1 ||
+    !Object.hasOwn(parsed, 'QUORUM_CHECK_API_KEY') ||
+    typeof (parsed as Record<string, unknown>)['QUORUM_CHECK_API_KEY'] !==
+      'string' ||
+    (parsed as Record<string, unknown>)['QUORUM_CHECK_API_KEY'] === ''
+  ) {
+    throw new Error(
+      `grading checker credential transport has an invalid environment map for '${args.checkId}'`,
+    );
+  }
+  return {
+    QUORUM_CHECK_API_KEY: (parsed as Record<string, string>)[
+      'QUORUM_CHECK_API_KEY'
+    ] as string,
+  };
+}
+
+// Short alias for internal appliance callers and tests. Keep the longer
+// exported name as the descriptive API for external adapters.
+export const readGradingCredentialEnv = readGradingCredentialEnvironment;
+
+const GRADING_EVIDENCE_MANIFEST_NAME = 'manifest.json';
+
+function gradingEvidenceFault(messageText: string): Error {
+  return new Error(`grading evidence mirror: ${messageText}`);
+}
+
+function assertGradingEvidenceRoot(root: string): string {
+  if (!isAbsolute(root) || root.includes('\0')) {
+    throw gradingEvidenceFault(
+      `mirror root must be an absolute path without NUL: ${root}`,
+    );
+  }
+  try {
+    // Check every existing component, including ancestors, without allowing
+    // a symlink alias to redirect the supervisor's mirror root.
+    assertRealDirNoFollow(root, 'grading evidence mirror root');
+  } catch (error: unknown) {
+    throw gradingEvidenceFault(
+      `mirror root is not a real no-follow directory: ${message(error)}`,
+    );
+  }
+  return resolve(root);
+}
+
+function assertManifestSourcePath(path: string): void {
+  if (!isAbsolute(path) || path.includes('\0') || resolve(path) !== path) {
+    throw gradingEvidenceFault(
+      `manifest source_path must be the exact normalized absolute selection: ${path}`,
+    );
+  }
+}
+
+function validateGradingEvidenceManifestEntries(
+  root: string,
+  manifest: GradingEvidenceManifest,
+): GradingEvidenceManifest {
+  const sourcePaths = new Set<string>();
+  const evidencePaths = new Set<string>();
+  for (const entry of manifest.inputs) {
+    assertManifestSourcePath(entry.source_path);
+    if (sourcePaths.has(entry.source_path)) {
+      throw gradingEvidenceFault(
+        `manifest has duplicate source_path ${entry.source_path}`,
+      );
+    }
+    if (evidencePaths.has(entry.evidence_path)) {
+      throw gradingEvidenceFault(
+        `manifest has duplicate evidence_path ${entry.evidence_path}`,
+      );
+    }
+    sourcePaths.add(entry.source_path);
+    evidencePaths.add(entry.evidence_path);
+    // Validate the complete relative path with descriptor-safe traversal now,
+    // before a caller can use the manifest as a checker root.
+    try {
+      assertContainedDirectoryPath(root, entry.evidence_path);
+    } catch (error: unknown) {
+      throw gradingEvidenceFault(message(error));
+    }
+  }
+  return manifest;
+}
+
+/** Read and validate the private manifest at the fixed mirror root. */
+export function readGradingEvidenceManifest(
+  binding: GradingEvidenceBinding,
+): GradingEvidenceManifest {
+  const root = assertGradingEvidenceRoot(binding.root);
+  const manifestPath = resolve(
+    binding.manifestPath ?? join(root, GRADING_EVIDENCE_MANIFEST_NAME),
+  );
+  if (manifestPath !== join(root, GRADING_EVIDENCE_MANIFEST_NAME)) {
+    throw gradingEvidenceFault(
+      'manifest path must be manifest.json directly under the mirror root',
+    );
+  }
+  const body = readPinnedNoFollowFile(
+    root,
+    [GRADING_EVIDENCE_MANIFEST_NAME],
+    'grading evidence manifest',
+    true,
+  );
+  if (body === null) {
+    throw gradingEvidenceFault('manifest.json is missing');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    throw gradingEvidenceFault('manifest.json is not valid JSON');
+  }
+  let manifest: GradingEvidenceManifest;
+  try {
+    manifest = GradingEvidenceManifestSchema.parse(parsed);
+  } catch (error: unknown) {
+    throw gradingEvidenceFault(
+      `manifest.json has an invalid shape: ${message(error)}`,
+    );
+  }
+  return validateGradingEvidenceManifestEntries(root, manifest);
+}
+
+/**
+ * Validate that a private mirror manifest covers exactly the selected source
+ * paths. This check is independent of source preparation and therefore can
+ * refuse an appliance invocation before any checker contract or provider
+ * process is launched.
+ */
+export function validateGradingEvidenceManifest(args: {
+  readonly root: string;
+  readonly manifestPath?: string;
+  readonly sourcePaths: readonly string[];
+}): GradingEvidenceManifest {
+  const manifest = readGradingEvidenceManifest(args);
+  const selected = args.sourcePaths.map((path) => {
+    assertManifestSourcePath(path);
+    return path;
+  });
+  if (new Set(selected).size !== selected.length) {
+    throw gradingEvidenceFault('selected source paths contain duplicates');
+  }
+  const actual = manifest.inputs.map((entry) => entry.source_path);
+  if (
+    actual.length !== selected.length ||
+    actual.some((sourcePath) => !selected.includes(sourcePath))
+  ) {
+    throw gradingEvidenceFault(
+      'manifest source coverage does not exactly match selected sources',
+    );
+  }
+  return manifest;
+}
+
+/** Verify one prepared durable snapshot against its read-only mirror entry. */
+export function verifyGradingEvidenceMirror(args: {
+  readonly binding: GradingEvidenceBinding;
+  readonly sourcePath: string;
+  readonly input: GradingInput;
+  readonly manifest?: GradingEvidenceManifest;
+}): string {
+  const root = assertGradingEvidenceRoot(args.binding.root);
+  const manifest =
+    args.manifest === undefined
+      ? validateGradingEvidenceManifest({
+          ...args.binding,
+          sourcePaths: [args.sourcePath],
+        })
+      : validateGradingEvidenceManifestEntries(
+          root,
+          GradingEvidenceManifestSchema.parse(args.manifest),
+        );
+  const entry = manifest.inputs.find(
+    (candidate) => candidate.source_path === args.sourcePath,
+  );
+  if (entry === undefined) {
+    throw gradingEvidenceFault(
+      `manifest has no entry for selected source ${args.sourcePath}`,
+    );
+  }
+  let evidenceRoot: string;
+  try {
+    evidenceRoot = assertContainedDirectoryPath(root, entry.evidence_path);
+  } catch (error: unknown) {
+    throw gradingEvidenceFault(message(error));
+  }
+  try {
+    // The mirror must carry the same full logical inventory and bytes as the
+    // ordinary grade snapshot. assertLogicalEvidence rereads every file and
+    // rejects symlinks, special files, and index drift.
+    assertLogicalEvidence(evidenceRoot, args.input.files);
+  } catch (error: unknown) {
+    throw gradingEvidenceFault(
+      `mirror inventory does not match ${args.sourcePath}: ${message(error)}`,
+    );
+  }
+  const digest = evidenceDigest(args.input.files);
+  if (args.input.sha256 !== digest || entry.sha256 !== digest) {
+    throw gradingEvidenceFault(
+      `mirror digest does not match ${args.sourcePath}`,
+    );
+  }
+  return evidenceRoot;
+}
+
+function environmentForCheck(
+  runtime: GradeRuntime,
+  check: RecipeCheck,
+  implementation: CheckerImplementation | undefined,
+): Record<string, string> {
+  const environment = { ...runtime.envForCheck(check) };
+  const scope = runtime.gradingCredentialScope;
+  // These values are supervisor controls for the parent grading process. They
+  // are never checker configuration, even for compatibility callers that do
+  // not provide a frozen grading scope.
+  for (const name of [
+    'QUORUM_GRADING_CREDENTIALS_DIR',
+    'QUORUM_GRADING_CONTAINER',
+    'QUORUM_GRADING_EVIDENCE_MANIFEST',
+  ]) {
+    delete environment[name];
+  }
+  if (scope !== undefined) {
+    // A caller may provide a broad inherited environment, but grading
+    // checkers receive only ordinary runtime settings plus their own selected
+    // JSON projection. Remove provider credentials and supervisor controls
+    // before adding the one in-memory checker key below.
+    for (const name of Object.keys(environment)) {
+      if (SECRET_NAME.test(name)) delete environment[name];
+    }
+    for (const name of [
+      'ANTHROPIC_BASE_URL',
+      'OPENAI_BASE_URL',
+      'GEMINI_API_BASE_URL',
+      'AWS_REGION',
+      'AWS_DEFAULT_REGION',
+    ]) {
+      delete environment[name];
+    }
+  }
+  const directory = runtime.gradingCredentialsDir;
+  if (scope === undefined) {
+    if (directory !== undefined) {
+      throw new Error(
+        'grading credential transport directory requires a frozen grading scope',
+      );
+    }
+    return environment;
+  }
+  const hasMaterial = scope.checks.some(
+    (candidate) => candidate.credential !== null,
+  );
+  if (hasMaterial && directory === undefined) {
+    throw new Error(
+      'frozen grading scope requests credential material but no private transport directory was supplied',
+    );
+  }
+  if (!hasMaterial && directory !== undefined) {
+    throw new Error(
+      'credential-free grading scope must omit the private transport directory',
+    );
+  }
+  if (directory === undefined) return environment;
+  const projected = readGradingCredentialEnvironment({
+    directory,
+    scope,
+    checkId: check.id,
+  });
+  Object.assign(environment, projected);
+  // The shared transport intentionally uses QUORUM_CHECK_API_KEY. Gauntlet's
+  // adapter consumes its established Anthropic name, so this private mapping
+  // is made in memory and never persisted or forwarded as a directory path.
+  if (implementation?.kind === 'gauntlet-assess') {
+    environment['ANTHROPIC_API_KEY'] = projected[
+      'QUORUM_CHECK_API_KEY'
+    ] as string;
+    const selected = scope.checks.find(
+      (candidate) => candidate.check_id === check.id,
+    );
+    if (selected?.endpoint !== null && selected?.endpoint !== undefined) {
+      environment['ANTHROPIC_BASE_URL'] = selected.endpoint;
+    }
+  }
+  return environment;
+}
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -457,6 +843,74 @@ function retainedRubric(runPath: string, input: GradingInput): Rubric {
   return rubric;
 }
 
+function gradingScopeForRecipe(
+  scope: GradingCredentialScope,
+  recipe: Recipe,
+): GradingCredentialScope {
+  const parsed = parseGradingScope(scope);
+  const recipeIds = recipe.checks.map((check) => check.id);
+  const scopeIds = parsed.checks.map((check) => check.check_id);
+  if (
+    recipeIds.length !== scopeIds.length ||
+    recipeIds.some((id) => !scopeIds.includes(id))
+  ) {
+    throw new Error(
+      'grading credential scope check coverage does not match the frozen recipe',
+    );
+  }
+  for (const check of recipe.checks) {
+    const selected = parsed.checks.find(
+      (candidate) => candidate.check_id === check.id,
+    );
+    if (selected === undefined) {
+      throw new Error(
+        `grading credential scope has no frozen entry for checker ${check.id}`,
+      );
+    }
+    if ((check.credential ?? null) !== selected.credential) {
+      throw new Error(
+        `grading credential scope selection changed for checker ${check.id}`,
+      );
+    }
+    if (
+      selected.credential !== null &&
+      check.checker === 'gauntlet-assess' &&
+      selected.api !== 'anthropic' &&
+      selected.api !== 'mantle'
+    ) {
+      throw new Error(
+        `unsupported Gauntlet grading credential route ${selected.api}/${check.id}`,
+      );
+    }
+  }
+  return parsed;
+}
+
+function gradingConnectionForCheck(
+  scope: GradingCredentialScope,
+  check: RecipeCheck,
+): Connection | null {
+  const selected = scope.checks.find(
+    (candidate) => candidate.check_id === check.id,
+  );
+  if (selected === undefined) {
+    throw new Error(
+      `grading credential scope has no frozen entry for checker ${check.id}`,
+    );
+  }
+  if (selected.credential === null) return null;
+  if (selected.api === null || selected.model === null) {
+    throw new Error(
+      `credentialed grading checker ${check.id} has incomplete frozen connection metadata`,
+    );
+  }
+  return {
+    model: selected.model,
+    api: selected.api,
+    endpoint: selected.endpoint,
+  };
+}
+
 function prepareRuntime(
   allocation: GradeAllocation,
   runPath: string,
@@ -469,6 +923,7 @@ function prepareRuntime(
   >,
   baseEnv: Readonly<Record<string, string>>,
   binary: string,
+  gradingScope: GradingCredentialScope | undefined,
 ): PreparedRuntime {
   let input: GradingInput | null = null;
   let rubric: Rubric | null = explicitRubric;
@@ -485,24 +940,40 @@ function prepareRuntime(
       throw new Error('grading recipe did not select a rubric');
     validateAssignments(recipe, rubric);
 
+    const checkedGradingScope =
+      gradingScope === undefined
+        ? undefined
+        : gradingScopeForRecipe(gradingScope, recipe);
+
     for (const check of recipe.checks) {
-      const credential =
-        check.credential === undefined
-          ? null
-          : (credentials[check.credential] ?? null);
-      if (check.credential !== undefined && credential === null) {
-        throw new Error(
-          `checker credential '${check.credential}' is not configured`,
-        );
-      }
-      const projected = projectCheckerCredential({
-        credential,
-        checker:
-          check.checker === 'gauntlet-assess'
-            ? 'gauntlet-assess'
-            : 'executable',
-        sourceEnv: envSnapshot(),
-      });
+      const projected =
+        checkedGradingScope === undefined
+          ? (() => {
+              const credential =
+                check.credential === undefined
+                  ? null
+                  : (credentials[check.credential] ?? null);
+              if (check.credential !== undefined && credential === null) {
+                throw new Error(
+                  `checker credential '${check.credential}' is not configured`,
+                );
+              }
+              return projectCheckerCredential({
+                credential,
+                checker:
+                  check.checker === 'gauntlet-assess'
+                    ? 'gauntlet-assess'
+                    : 'executable',
+                sourceEnv: envSnapshot(),
+              });
+            })()
+          : {
+              // Grading material is read from the private JSON transport at
+              // execution time. No secret value enters the prepared request
+              // or the implementation identity calculation.
+              env: {},
+              connection: gradingConnectionForCheck(checkedGradingScope, check),
+            };
       const environment = { ...baseEnv, ...projected.env };
       environments.set(check.id, environment);
       connections.set(check.id, projected.connection);
@@ -659,7 +1130,7 @@ async function probeAssessmentContracts(
     if (runtime.signal.aborted) break;
     let environment: Record<string, string>;
     try {
-      environment = runtime.envForCheck(check);
+      environment = environmentForCheck(runtime, check, implementation);
     } catch (error: unknown) {
       failures.set(check.id, { error: message(error), cleanupComplete: true });
       continue;
@@ -749,11 +1220,50 @@ export async function runPreparedGrade(
   prepared: PreparedGrade,
   runtime: GradeRuntime,
 ): Promise<GradingOutcome> {
+  // Refuse an invalid appliance boundary before freezing, probing, or
+  // launching any checker. The durable input and the private mirror are both
+  // supervisor-owned inputs and must already be authenticated here.
+  if (
+    runtime.gradingContainer === true &&
+    runtime.gradingEvidence === undefined
+  ) {
+    throw new Error(
+      'grading container mode requires a read-only normalized evidence mirror',
+    );
+  }
+  if (
+    runtime.gradingEvidence !== undefined &&
+    runtime.gradingContainer !== true
+  ) {
+    throw new Error(
+      'grading evidence mirror is valid only in explicit grading container mode',
+    );
+  }
+  assertLogicalEvidence(prepared.input.root, prepared.input.files);
+  if (runtime.gradingEvidence !== undefined) {
+    verifyGradingEvidenceMirror({
+      binding: runtime.gradingEvidence,
+      sourcePath: prepared.allocation.sourcePath,
+      input: prepared.input,
+    });
+  }
   const admission =
     runtime.admission ?? (await admitPreparedGrade(prepared, runtime));
   const frozen = admission.prepared;
   const requestSha = admission.requestSha;
   const createdAt = admission.createdAt;
+  const checkerEvidenceRoot =
+    runtime.gradingEvidence === undefined
+      ? frozen.input.root
+      : verifyGradingEvidenceMirror({
+          binding: runtime.gradingEvidence,
+          sourcePath: frozen.allocation.sourcePath,
+          input: frozen.input,
+        });
+  // Keep the durable grade snapshot under its allocation, while checking it
+  // before any checker launch. The read-only mirror is independently checked
+  // above and is the root advertised to checker children.
+  assertLogicalEvidence(frozen.input.root, frozen.input.files);
   const executions: CheckerExecution[] = [];
   const rowsById = new Map<string, CriterionResult>();
   let compatibilityGauntlet: GauntletCheckExecution | null = null;
@@ -815,7 +1325,7 @@ export async function runPreparedGrade(
       if (implementation === undefined) {
         throw new Error(`checker implementation is missing for ${check.id}`);
       }
-      const environment = runtime.envForCheck(check);
+      const environment = environmentForCheck(runtime, check, implementation);
       const connection = runtime.connectionForCheck(check);
       if (!sameConnection(connection, expectedConnection ?? null)) {
         throw new Error(`runtime checker connection changed for ${check.id}`);
@@ -824,7 +1334,7 @@ export async function runPreparedGrade(
         schema_version: 1,
         invocation_id: `${frozen.allocation.gradeId}-${check.id}`,
         check_id: check.id,
-        evidence_root: frozen.input.root,
+        evidence_root: checkerEvidenceRoot,
         inventory: frozen.input.files,
         rubric_sha256: frozen.rubric.sha256,
         criteria: assigned,
@@ -902,6 +1412,13 @@ export async function runPreparedGrade(
     // modifies it invalidates this invocation and stops later launches.
     try {
       assertLogicalEvidence(frozen.input.root, frozen.input.files);
+      if (runtime.gradingEvidence !== undefined) {
+        verifyGradingEvidenceMirror({
+          binding: runtime.gradingEvidence,
+          sourcePath: frozen.allocation.sourcePath,
+          input: frozen.input,
+        });
+      }
     } catch (error: unknown) {
       execution = {
         ...execution,
@@ -990,10 +1507,40 @@ export async function gradeRetainedRuns(args: {
   credentialsPath: string;
   gauntletBin: string;
   signal: AbortSignal;
+  gradingCredentialScope?: GradingCredentialScope;
+  gradingCredentialsDir?: string;
+  gradingEvidence?: GradingEvidenceBinding;
+  gradingContainer?: boolean;
 }): Promise<GradeRecord[]> {
   const selected = args.runPaths.map((path) => resolve(path));
   if (selected.length === 0)
     throw new Error('at least one retained run path is required');
+  const gradingScope =
+    args.gradingCredentialScope === undefined
+      ? undefined
+      : parseGradingScope(args.gradingCredentialScope);
+  if (args.gradingContainer === true && args.gradingEvidence === undefined) {
+    throw new Error(
+      'grading container mode requires a read-only normalized evidence mirror',
+    );
+  }
+  if (args.gradingEvidence !== undefined && args.gradingContainer !== true) {
+    throw new Error(
+      'grading evidence mirror is valid only in explicit grading container mode',
+    );
+  }
+  let gradingManifest: GradingEvidenceManifest | undefined;
+  let gradingManifestError: string | null = null;
+  if (args.gradingEvidence !== undefined) {
+    try {
+      gradingManifest = validateGradingEvidenceManifest({
+        ...args.gradingEvidence,
+        sourcePaths: selected,
+      });
+    } catch (error: unknown) {
+      gradingManifestError = message(error);
+    }
+  }
   // This check must precede every allocator call, including the first refusal.
   assertGradeOutputDisjoint(args.gradesRoot, selected);
 
@@ -1017,7 +1564,10 @@ export async function gradeRetainedRuns(args: {
   let credentials: Readonly<
     Record<string, import('../contracts/credential.ts').Credential>
   > = {};
-  if (recipe?.checks.some((check) => check.credential !== undefined)) {
+  if (
+    gradingScope === undefined &&
+    recipe?.checks.some((check) => check.credential !== undefined)
+  ) {
     try {
       credentials = loadCredentialsFile(args.credentialsPath).credentials;
     } catch (error: unknown) {
@@ -1040,6 +1590,14 @@ export async function gradeRetainedRuns(args: {
     const allocation = allocations[index];
     const runPath = selected[index];
     if (allocation === undefined || runPath === undefined) continue;
+    if (gradingManifestError !== null) {
+      grades[index] = refusal(allocation, gradingManifestError, {
+        recipe,
+        recipePath: resolve(args.recipePath),
+        recipeBytes,
+      });
+      continue;
+    }
     if (recipe === null) {
       const error = globalPreparationError ?? 'grading recipe is invalid';
       grades[index] = refusal(allocation, error, {
@@ -1063,6 +1621,7 @@ export async function gradeRetainedRuns(args: {
         credentials,
         baseEnv,
         args.gauntletBin,
+        gradingScope,
       );
     } catch (error: unknown) {
       const metadata =
@@ -1103,11 +1662,33 @@ export async function gradeRetainedRuns(args: {
     envForCheck: (check) => item.environments.get(check.id) ?? { ...baseEnv },
     connectionForCheck: (check) => item.connections.get(check.id) ?? null,
     signal: stop.controller.signal,
+    ...(gradingScope === undefined
+      ? {}
+      : { gradingCredentialScope: gradingScope }),
+    ...(args.gradingCredentialsDir === undefined
+      ? {}
+      : { gradingCredentialsDir: args.gradingCredentialsDir }),
+    ...(args.gradingEvidence === undefined
+      ? {}
+      : { gradingEvidence: args.gradingEvidence }),
+    ...(args.gradingContainer === undefined
+      ? {}
+      : { gradingContainer: args.gradingContainer }),
   });
   try {
     for (const [index, item] of prepared.entries()) {
       if (item === null) continue;
       try {
+        if (args.gradingEvidence !== undefined) {
+          verifyGradingEvidenceMirror({
+            binding: args.gradingEvidence,
+            sourcePath: item.prepared.allocation.sourcePath,
+            input: item.prepared.input,
+            ...(gradingManifest === undefined
+              ? {}
+              : { manifest: gradingManifest }),
+          });
+        }
         const frozen = freezePreparedGrade(item.prepared, runtimeFor(item));
         admissions[index] = {
           ...frozen,

@@ -17,13 +17,23 @@ import {
   type StagedCredentialMaterial,
 } from './credential-scope.ts';
 import { ApplianceError, type ApplianceErrorCode } from './errors.ts';
+import { assertRealDirNoFollow } from './safe-fs.ts';
 import {
+  CredentialScopeSchema,
+  type GradingCredentialScope,
+  GradingCredentialScopeSchema,
+  type GradingEvidenceMount,
+  GradingEvidenceMountSchema,
+  type GradingMounts,
+  GradingMountsSchema,
   type JobContainerEvidence,
   type JobRecord,
   type LoadedApplianceConfig,
   type LoadedApplianceStateConfig,
   ProcessGroupIdSchema,
 } from './types.ts';
+
+export type { GradingEvidenceMount } from './types.ts';
 
 type ContainerState = 'missing' | 'stopped' | 'running';
 
@@ -74,7 +84,9 @@ export function buildContainerArgs(loaded: LoadedApplianceConfig): string[] {
   ];
 }
 
-export function downContainerArgs(loaded: LoadedApplianceConfig): string[] {
+export function downContainerArgs(
+  loaded: LoadedApplianceStateConfig,
+): string[] {
   return ['--name', loaded.config.container.name, 'down'];
 }
 
@@ -98,7 +110,7 @@ export function buildContainer(
 }
 
 export function downContainer(
-  loaded: LoadedApplianceConfig,
+  loaded: LoadedApplianceStateConfig,
   runner: CommandRunner,
 ): void {
   const result = runner.run(
@@ -113,7 +125,7 @@ export function downContainer(
 }
 
 export function inspectContainerState(
-  loaded: LoadedApplianceConfig,
+  loaded: LoadedApplianceStateConfig,
   runner: CommandRunner,
 ): ContainerState {
   const result = runner.run(
@@ -379,7 +391,7 @@ function requireScopeShape(label: string, scope: CredentialScope): void {
   }
   // Runtime guard first: a cast scope may carry a kind outside the union.
   const kind = (scope as { kind: unknown }).kind;
-  if (kind !== 'empty' && kind !== 'live') {
+  if (kind !== 'empty' && kind !== 'live' && kind !== 'grading') {
     throw scopedContainerFault(`${label} has an unknown kind: ${String(kind)}`);
   }
   if (scope.kind === 'empty') {
@@ -396,6 +408,11 @@ function requireScopeShape(label: string, scope: CredentialScope): void {
       );
     }
     return;
+  }
+  if (scope.kind === 'grading') {
+    throw scopedContainerFault(
+      `${label} grading scope must use grading container mounts, not the live scoped container path`,
+    );
   }
   if (
     scope.agent === '' ||
@@ -747,6 +764,22 @@ function scopeSignaturePayload(scope: CredentialScope): unknown {
   if (scope.kind === 'empty') {
     return { kind: 'empty' };
   }
+  if (scope.kind === 'grading') {
+    return {
+      schemaVersion: scope.schemaVersion,
+      kind: scope.kind,
+      agent: null,
+      oauth: null,
+      checks: scope.checks.map((check) => ({
+        check_id: check.check_id,
+        credential: check.credential,
+        api_key_env: check.api_key_env,
+        api: check.api,
+        model: check.model,
+        endpoint: check.endpoint,
+      })),
+    };
+  }
   const oauth =
     scope.oauth === null
       ? null
@@ -893,7 +926,7 @@ export function scopedUpContainerArgs(
  * paths.
  */
 export function scopedExecContainerArgs(
-  loaded: LoadedApplianceConfig,
+  loaded: LoadedApplianceStateConfig,
   lease: ContainerLease,
   command: readonly string[],
   options: { readonly execEnvFile?: string } = {},
@@ -927,6 +960,667 @@ export function scopedExecContainerArgs(
   }
   args.push('exec', ...command);
   return args;
+}
+
+const GRADING_INPUT_DESTINATION = '/run/quorum/grading-input';
+const GRADING_OUTPUT_DESTINATION = '/run/quorum/grading-output';
+const GRADING_CREDENTIALS_DESTINATION = '/run/quorum/grading-credentials';
+const GRADING_EVIDENCE_DESTINATION = '/run/quorum/grading-evidence';
+const GRADING_CODE_DESTINATION = '/workspace/evals';
+const GRADING_SUPERPOWERS_DESTINATION = '/workspace/superpowers';
+const GRADING_RESULTS_DESTINATION = '/workspace/evals/results';
+const GRADING_PASSWD_DESTINATION = '/etc/passwd';
+const GRADING_GROUP_DESTINATION = '/etc/group';
+
+function gradingScopeShape(
+  scope: GradingCredentialScope,
+): GradingCredentialScope {
+  const parsed = CredentialScopeSchema.parse(scope);
+  if (parsed.kind !== 'grading') {
+    throw scopedContainerFault(
+      `grading container requires a grading credential scope, got ${parsed.kind}`,
+    );
+  }
+  return GradingCredentialScopeSchema.parse(parsed);
+}
+
+function gradingMountFault(message: string): ApplianceError {
+  return new ApplianceError('config_invalid', 'container', message);
+}
+
+function assertGradingMountRoots(
+  loaded: LoadedApplianceStateConfig,
+  mounts: GradingMounts,
+  credentialRoot: string | null,
+): GradingMounts {
+  const checked = GradingMountsSchema.safeParse(mounts);
+  if (!checked.success) {
+    throw gradingMountFault(
+      `invalid grading mount roots: ${checked.error.message}`,
+    );
+  }
+  const value = checked.data;
+  if (value.inputContainerRoot !== GRADING_INPUT_DESTINATION) {
+    throw gradingMountFault(
+      `grading input must use ${GRADING_INPUT_DESTINATION}, got ${value.inputContainerRoot}`,
+    );
+  }
+  if (value.gradesContainerRoot !== GRADING_OUTPUT_DESTINATION) {
+    throw gradingMountFault(
+      `grading output must use ${GRADING_OUTPUT_DESTINATION}, got ${value.gradesContainerRoot}`,
+    );
+  }
+  const input = canonicalGradingHostDir(
+    value.inputHostRoot,
+    'grading input root',
+  );
+  const output = canonicalGradingHostDir(
+    value.gradesHostRoot,
+    'grading output root',
+  );
+  const results = canonicalGradingHostDir(
+    loaded.config.container.results_root,
+    'results root',
+  );
+  const evals = canonicalGradingHostDir(loaded.config.evals.path, 'evals repo');
+  const superpowers = canonicalGradingHostDir(
+    loaded.config.superpowers.path,
+    'superpowers repo',
+  );
+  // Input and output are separate host roots. They are sibling container
+  // destinations, so allowing either host root to contain the other would
+  // leave a writable output alias for checker-visible evidence.
+  if (pathsOverlap(input, output)) {
+    throw gradingMountFault('grading output overlaps retained grading input');
+  }
+  if (pathsOverlap(output, evals) || pathsOverlap(output, results)) {
+    throw gradingMountFault(
+      'grading output overlaps a retained source or results root',
+    );
+  }
+  if (pathsOverlap(output, superpowers)) {
+    throw gradingMountFault('grading output overlaps the superpowers repo');
+  }
+  if (credentialRoot !== null) {
+    if (!isAbsolute(credentialRoot) || credentialRoot.includes('\0')) {
+      throw gradingMountFault(
+        `grading credential root must be an absolute path: ${credentialRoot}`,
+      );
+    }
+    const credentials = canonicalGradingHostDir(
+      credentialRoot,
+      'grading credential root',
+    );
+    if (pathsOverlap(credentials, input)) {
+      throw gradingMountFault(
+        'grading credential root overlaps retained grading input',
+      );
+    }
+    if (
+      pathsOverlap(credentials, evals) ||
+      pathsOverlap(credentials, results) ||
+      pathsOverlap(credentials, superpowers)
+    ) {
+      throw gradingMountFault(
+        'grading credential root overlaps a retained source or results root',
+      );
+    }
+    if (pathsOverlap(credentials, output)) {
+      throw gradingMountFault(
+        'grading credential root overlaps grading output',
+      );
+    }
+  }
+  // The wrapper rejects `.`/`..` components and resolves bind sources before
+  // Docker sees them. Return the same canonical no-follow identities used by
+  // topology validation so command construction, signatures, and inspection
+  // all bind to one spelling of each host root.
+  return {
+    ...value,
+    inputHostRoot: input,
+    gradesHostRoot: output,
+  };
+}
+
+function assertGradingEvidenceMount(
+  loaded: LoadedApplianceStateConfig,
+  mounts: GradingMounts,
+  evidenceMount: GradingEvidenceMount,
+  gradingCredentialRoot: string | null,
+): GradingEvidenceMount {
+  const checked = GradingEvidenceMountSchema.safeParse(evidenceMount);
+  if (!checked.success) {
+    throw gradingMountFault(
+      `invalid grading evidence mount: ${checked.error.message}`,
+    );
+  }
+  if (checked.data.evidenceContainerRoot !== GRADING_EVIDENCE_DESTINATION) {
+    throw gradingMountFault(
+      `grading evidence must use ${GRADING_EVIDENCE_DESTINATION}, got ${checked.data.evidenceContainerRoot}`,
+    );
+  }
+  const evidence = canonicalGradingHostDir(
+    checked.data.evidenceHostRoot,
+    'grading evidence root',
+  );
+  const input = canonicalGradingHostDir(
+    mounts.inputHostRoot,
+    'grading input root',
+  );
+  const output = canonicalGradingHostDir(
+    mounts.gradesHostRoot,
+    'grading output root',
+  );
+  const evals = canonicalGradingHostDir(loaded.config.evals.path, 'evals repo');
+  const superpowers = canonicalGradingHostDir(
+    loaded.config.superpowers.path,
+    'superpowers repo',
+  );
+  const results = canonicalGradingHostDir(
+    loaded.config.container.results_root,
+    'results root',
+  );
+  if (
+    pathsOverlap(evidence, input) ||
+    pathsOverlap(evidence, output) ||
+    pathsOverlap(evidence, evals) ||
+    pathsOverlap(evidence, superpowers) ||
+    pathsOverlap(evidence, results)
+  ) {
+    throw gradingMountFault(
+      'grading evidence root must be separate from retained, writable, and code roots',
+    );
+  }
+  if (gradingCredentialRoot !== null) {
+    const credentials = canonicalGradingHostDir(
+      gradingCredentialRoot,
+      'grading credential root',
+    );
+    if (pathsOverlap(evidence, credentials)) {
+      throw gradingMountFault(
+        'grading evidence root overlaps grading credential root',
+      );
+    }
+  }
+  return {
+    ...checked.data,
+    evidenceHostRoot: evidence,
+  };
+}
+
+function canonicalGradingCredentialRoot(root: string | null): string | null {
+  return root === null
+    ? null
+    : canonicalGradingHostDir(root, 'grading credential root');
+}
+
+/** Build the explicit zero-subject-auth wrapper invocation for grading. */
+export function gradingUpContainerArgs(
+  loaded: LoadedApplianceStateConfig,
+  mounts: GradingMounts,
+  gradingCredentialRoot: string | null = null,
+  evidenceMount: GradingEvidenceMount | null = null,
+): string[] {
+  const checkedCredentialRoot = canonicalGradingCredentialRoot(
+    gradingCredentialRoot,
+  );
+  const checked = assertGradingMountRoots(
+    loaded,
+    mounts,
+    checkedCredentialRoot,
+  );
+  const args = [
+    '--name',
+    loaded.config.container.name,
+    '--superpowers-root',
+    loaded.config.superpowers.path,
+    '--grading-input',
+    checked.inputHostRoot,
+    '--grading-output',
+    checked.gradesHostRoot,
+  ];
+  if (evidenceMount !== null) {
+    const checkedEvidence = assertGradingEvidenceMount(
+      loaded,
+      checked,
+      evidenceMount,
+      checkedCredentialRoot,
+    );
+    args.push('--grading-evidence', checkedEvidence.evidenceHostRoot);
+  }
+  if (checkedCredentialRoot !== null) {
+    args.push('--grading-credentials', checkedCredentialRoot);
+  }
+  args.push('up');
+  return args;
+}
+
+function gradingMountSignature(
+  loaded: LoadedApplianceStateConfig,
+  scope: GradingCredentialScope,
+  mounts: GradingMounts,
+  gradingCredentialRoot: string | null,
+  evidenceMount: GradingEvidenceMount | null,
+): string {
+  const payload = {
+    evals: loaded.config.evals.path,
+    superpowers: loaded.config.superpowers.path,
+    results_root: loaded.config.container.results_root,
+    mounts: {
+      input_host_root: mounts.inputHostRoot,
+      input_container_root: mounts.inputContainerRoot,
+      input_read_only: true,
+      grades_host_root: mounts.gradesHostRoot,
+      grades_container_root: mounts.gradesContainerRoot,
+      grades_read_only: false,
+      code_read_only: true,
+      superpowers_read_only: true,
+      results_read_only: true,
+      // The private source path is intentionally inside the opaque signature
+      // only. Public job/provenance records carry the fixed destination and
+      // read-only fact, while exact-ID recovery still binds this lease to the
+      // same private transport generation.
+      credentials_host_root: gradingCredentialRoot,
+      credentials_container_root:
+        gradingCredentialRoot === null ? null : GRADING_CREDENTIALS_DESTINATION,
+      credentials_read_only: gradingCredentialRoot !== null,
+      evidence_host_root: evidenceMount?.evidenceHostRoot ?? null,
+      evidence_container_root: evidenceMount?.evidenceContainerRoot ?? null,
+      evidence_read_only: evidenceMount !== null,
+    },
+    scope: {
+      schema_version: scope.schemaVersion,
+      kind: scope.kind,
+      agent: null,
+      oauth: null,
+      checks: scope.checks.map((check) => ({
+        check_id: check.check_id,
+        credential: check.credential,
+        api_key_env: check.api_key_env,
+        api: check.api,
+        model: check.model,
+        endpoint: check.endpoint,
+      })),
+    },
+  };
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+export interface GradingContainerLease extends ContainerLease {
+  readonly credentialScope: GradingCredentialScope;
+  readonly gradingMounts: GradingMounts;
+  readonly gradingEvidenceMount: GradingEvidenceMount | null;
+  /** Runtime-only host path; omitted from public provenance and job output. */
+  readonly gradingCredentialRoot: string | null;
+}
+
+function gradingCapturedMount(
+  capturedId: string,
+  mounts: readonly CapturedMount[],
+  destination: string,
+  source: string,
+  writable: boolean,
+): void {
+  const matches = mounts.filter((mount) => mount.Destination === destination);
+  if (matches.length !== 1) {
+    throw capturedFault(
+      capturedId,
+      `must expose exactly one ${destination} mount, found ${matches.length}`,
+    );
+  }
+  const mount = matches[0];
+  if (mount === undefined || mount.Type !== 'bind') {
+    throw capturedFault(capturedId, `${destination} mount is not a bind mount`);
+  }
+  if (mount.RW !== writable) {
+    throw capturedFault(
+      capturedId,
+      `${destination} mount must be ${writable ? 'writable' : 'read-only'}`,
+    );
+  }
+  if (capturedMountSource(mount.Source) !== source) {
+    throw capturedFault(
+      capturedId,
+      `${destination} mount source does not match the asserted grading root`,
+    );
+  }
+}
+
+function requireCapturedGradingMountTopology(
+  loaded: LoadedApplianceStateConfig,
+  capturedId: string,
+  record: unknown,
+  mounts: GradingMounts,
+  gradingCredentialRoot: string | null,
+  evidenceMount: GradingEvidenceMount | null,
+): void {
+  const captured = parseCapturedMounts(capturedId, record);
+  const checked = assertGradingMountRoots(
+    loaded,
+    mounts,
+    gradingCredentialRoot,
+  );
+  const expected: Record<string, string> = {
+    [GRADING_INPUT_DESTINATION]: canonicalGradingHostDir(
+      checked.inputHostRoot,
+      'grading input root',
+    ),
+    [GRADING_OUTPUT_DESTINATION]: canonicalGradingHostDir(
+      checked.gradesHostRoot,
+      'grading output root',
+    ),
+    [GRADING_CODE_DESTINATION]: canonicalGradingHostDir(
+      loaded.config.evals.path,
+      'evals repo',
+    ),
+    [GRADING_SUPERPOWERS_DESTINATION]: canonicalGradingHostDir(
+      loaded.config.superpowers.path,
+      'superpowers repo',
+    ),
+    [GRADING_RESULTS_DESTINATION]: canonicalGradingHostDir(
+      loaded.config.container.results_root,
+      'results root',
+    ),
+  };
+  // The wrapper creates these two host-generated identity files beside its
+  // private grading runtime state. They are ordinary read-only bind mounts,
+  // not credential authority, but actual Docker inspection includes them in
+  // Mounts and the topology check must account for their exact sources too.
+  const gradingRuntimeRoot = join(
+    loaded.config.container.results_root,
+    `.container-runtime-grading-${loaded.config.container.name}`,
+  );
+  for (const [destination, file] of [
+    [GRADING_PASSWD_DESTINATION, 'passwd'],
+    [GRADING_GROUP_DESTINATION, 'group'],
+  ] as const) {
+    const source = join(gradingRuntimeRoot, file);
+    try {
+      expected[destination] = canonicalHostPath(
+        source,
+        `grading runtime ${file}`,
+      );
+    } catch {
+      // A unit-level runner may omit Docker's generated identity mounts. If
+      // the source is present, however, it must be asserted exactly rather
+      // than silently accepting a replacement source.
+    }
+  }
+  const checkedEvidence =
+    evidenceMount === null
+      ? null
+      : assertGradingEvidenceMount(
+          loaded,
+          checked,
+          evidenceMount,
+          gradingCredentialRoot,
+        );
+  if (checkedEvidence !== null) {
+    expected[GRADING_EVIDENCE_DESTINATION] = canonicalGradingHostDir(
+      checkedEvidence.evidenceHostRoot,
+      'grading evidence root',
+    );
+  }
+  const writable: ReadonlySet<string> = new Set([GRADING_OUTPUT_DESTINATION]);
+  for (const [destination, source] of Object.entries(expected)) {
+    gradingCapturedMount(
+      capturedId,
+      captured,
+      destination,
+      source,
+      writable.has(destination),
+    );
+  }
+  if (gradingCredentialRoot !== null) {
+    gradingCapturedMount(
+      capturedId,
+      captured,
+      GRADING_CREDENTIALS_DESTINATION,
+      canonicalGradingHostDir(gradingCredentialRoot, 'grading credential root'),
+      false,
+    );
+  } else if (
+    captured.some(
+      (mount) => mount.Destination === GRADING_CREDENTIALS_DESTINATION,
+    )
+  ) {
+    throw capturedFault(
+      capturedId,
+      `has a grading credential mount despite zero-material scope`,
+    );
+  }
+
+  const asserted = new Map<string, string>(
+    Object.entries(expected).map(([destination, source]) => [
+      destination,
+      source,
+    ]),
+  );
+  if (gradingCredentialRoot !== null) {
+    asserted.set(
+      GRADING_CREDENTIALS_DESTINATION,
+      canonicalGradingHostDir(gradingCredentialRoot, 'grading credential root'),
+    );
+  }
+  const input = asserted.get(GRADING_INPUT_DESTINATION);
+  const evidence = asserted.get(GRADING_EVIDENCE_DESTINATION);
+  for (const mount of captured) {
+    const source = capturedMountSource(mount.Source);
+    const isAsserted = asserted.get(mount.Destination) === source;
+    if (mount.RW && input !== undefined && pathsOverlap(source, input)) {
+      throw capturedFault(
+        capturedId,
+        `has a writable mount overlapping retained grading input at ${mount.Destination}`,
+      );
+    }
+    if (mount.RW && evidence !== undefined && pathsOverlap(source, evidence)) {
+      throw capturedFault(
+        capturedId,
+        `has a writable mount overlapping normalized grading evidence at ${mount.Destination}`,
+      );
+    }
+    if (inAuthNamespace(mount.Destination)) {
+      throw capturedFault(
+        capturedId,
+        `exposes subject OAuth material at ${mount.Destination}`,
+      );
+    }
+    if (
+      mount.Destination === CREDENTIAL_ENV_DESTINATION ||
+      mount.Destination.startsWith('/run/evals/')
+    ) {
+      throw capturedFault(
+        capturedId,
+        `exposes subject credential material at ${mount.Destination}`,
+      );
+    }
+    if (!isAsserted) {
+      throw capturedFault(
+        capturedId,
+        `has an unasserted grading mount at ${mount.Destination}`,
+      );
+    }
+  }
+}
+
+function inspectCapturedGradingContainer(
+  loaded: LoadedApplianceStateConfig,
+  runner: CommandRunner,
+  capturedId: string,
+  mounts: GradingMounts,
+  gradingCredentialRoot: string | null,
+  evidenceMount: GradingEvidenceMount | null,
+): string | null {
+  const result = runner.run('docker', ['container', 'inspect', capturedId]);
+  if (result.status !== 0) {
+    throw new ApplianceError(
+      'container_unhealthy',
+      'container',
+      `captured grading container ${capturedId} is not inspectable: ${commandSummary(result)}`,
+    );
+  }
+  let record: unknown;
+  try {
+    const parsed = JSON.parse(result.stdout) as unknown;
+    record = Array.isArray(parsed) ? parsed[0] : parsed;
+  } catch {
+    throw new ApplianceError(
+      'container_unhealthy',
+      'container',
+      `captured grading container ${capturedId} inspection returned malformed JSON`,
+    );
+  }
+  const id = stringField(record, 'Id');
+  if (id !== capturedId) {
+    throw new ApplianceError(
+      'container_unhealthy',
+      'container',
+      `inspection of captured grading container ${capturedId} identified a different container; refusing to bless it`,
+    );
+  }
+  requireCapturedGradingMountTopology(
+    loaded,
+    capturedId,
+    record,
+    mounts,
+    gradingCredentialRoot,
+    evidenceMount,
+  );
+  return stringField(record, 'Image') ?? stringField(record, 'ImageID');
+}
+
+function gradingReconcileFault(error: unknown): ApplianceError {
+  if (error instanceof ApplianceError) return error;
+  return new ApplianceError(
+    'container_unhealthy',
+    'container',
+    `grading container reconciliation failed: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
+/**
+ * Bring up a grading-only container and bind its lease to the immutable ID
+ * returned by the wrapper.  The caller supplies the frozen scope and the
+ * private transport root; neither is rediscovered from ambient credentials.
+ */
+export function reconcileGradingContainer(
+  loaded: LoadedApplianceStateConfig,
+  runner: CommandRunner,
+  scope: GradingCredentialScope,
+  mounts: GradingMounts,
+  gradingCredentialRoot: string | null = null,
+  evidenceMount: GradingEvidenceMount | null = null,
+): GradingContainerLease {
+  const checkedScope = gradingScopeShape(scope);
+  const needsCredentialTransport = checkedScope.checks.some(
+    (check) => check.credential !== null,
+  );
+  if (needsCredentialTransport && gradingCredentialRoot === null) {
+    throw scopedContainerFault(
+      'credentialed grading scope requires a private credential transport root',
+    );
+  }
+  if (!needsCredentialTransport && gradingCredentialRoot !== null) {
+    throw scopedContainerFault(
+      'credential-free grading scope must omit the private credential transport root',
+    );
+  }
+  const checkedCredentialRoot = canonicalGradingCredentialRoot(
+    gradingCredentialRoot,
+  );
+  const checkedMounts = assertGradingMountRoots(
+    loaded,
+    mounts,
+    checkedCredentialRoot,
+  );
+  const checkedEvidence =
+    evidenceMount === null
+      ? null
+      : assertGradingEvidenceMount(
+          loaded,
+          checkedMounts,
+          evidenceMount,
+          checkedCredentialRoot,
+        );
+  if (checkedEvidence === null) {
+    throw scopedContainerFault(
+      'grading container requires a separate read-only normalized evidence mount',
+    );
+  }
+  let capturedId: string | null = null;
+  try {
+    if (inspectContainerState(loaded, runner) !== 'missing') {
+      downContainer(loaded, runner);
+    }
+    const up = runner.run(
+      evalsContainerPath(loaded),
+      gradingUpContainerArgs(
+        loaded,
+        checkedMounts,
+        checkedCredentialRoot,
+        checkedEvidence,
+      ),
+    );
+    requireContainerCommand(
+      up,
+      'container_unhealthy',
+      'grading container up failed',
+    );
+    const stdoutId = up.stdout.trim();
+    if (!/^[0-9a-f]{64}$/.test(stdoutId) || /\s/.test(stdoutId)) {
+      throw new ApplianceError(
+        'container_unhealthy',
+        'container',
+        'grading up did not return a full 64-hex docker container id on stdout',
+      );
+    }
+    capturedId = stdoutId;
+    const imageId = inspectCapturedGradingContainer(
+      loaded,
+      runner,
+      capturedId,
+      checkedMounts,
+      checkedCredentialRoot,
+      checkedEvidence,
+    );
+    return {
+      name: loaded.config.container.name,
+      id: capturedId,
+      imageId,
+      mountSignature: gradingMountSignature(
+        loaded,
+        checkedScope,
+        checkedMounts,
+        checkedCredentialRoot,
+        checkedEvidence,
+      ),
+      credentialScope: checkedScope,
+      gradingMounts: checkedMounts,
+      gradingEvidenceMount: checkedEvidence,
+      gradingCredentialRoot: checkedCredentialRoot,
+    };
+  } catch (error) {
+    const original = gradingReconcileFault(error);
+    if (capturedId !== null) {
+      try {
+        const cleanup = runner.run('docker', ['rm', '-f', capturedId]);
+        if (cleanup.status !== 0) {
+          throw new ApplianceError(
+            original.code,
+            original.step,
+            `${original.message}; rollback of captured grading container ${capturedId} also failed`,
+          );
+        }
+      } catch (cleanupError) {
+        throw new ApplianceError(
+          original.code,
+          original.step,
+          `${original.message}; rollback of captured grading container ${capturedId} also failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+        );
+      }
+    }
+    throw original;
+  }
 }
 
 // The scoped mount signature describes the COMPLETE asserted non-secret
@@ -987,6 +1681,22 @@ function canonicalHostPath(path: string, what: string): string {
       'container_unhealthy',
       'container',
       `the asserted ${what} could not be canonicalized for mount validation: ${path}`,
+    );
+  }
+}
+
+function canonicalGradingHostDir(path: string, what: string): string {
+  try {
+    assertRealDirNoFollow(path, what);
+    return realpathSync(path);
+  } catch (error: unknown) {
+    if (error instanceof ApplianceError) {
+      throw error;
+    }
+    throw new ApplianceError(
+      'container_unhealthy',
+      'container',
+      `the asserted ${what} could not be canonicalized for grading mount validation: ${path}`,
     );
   }
 }
@@ -1477,7 +2187,7 @@ export function reconcileScopedContainer(
  * lease's immutable ID and targets that ID.
  */
 export function runInLeasedContainer(
-  loaded: LoadedApplianceConfig,
+  loaded: LoadedApplianceStateConfig,
   runner: CommandRunner,
   lease: ContainerLease,
   command: readonly string[],
@@ -1577,5 +2287,90 @@ export function liveLeaseFromJob(job: JobRecord): ContainerLease {
     imageId: container.image_id,
     mountSignature: container.mount_signature,
     credentialScope: scope,
+  };
+}
+
+/**
+ * Reconstruct a grading lease from a recorded grading job.  Grading jobs do
+ * not inherit the live subject authority: the top-level persisted scope must
+ * be the grading variant and the caller must provide (or the job must carry)
+ * the exact retained mount roots selected for that job.  The private
+ * credential path is runtime-only and is never included in the public
+ * container evidence or provenance record.
+ */
+export function gradingLeaseFromJob(
+  job: Pick<JobRecord, 'job_id' | 'credential_scope' | 'container'>,
+  mounts?: GradingMounts,
+  gradingCredentialRoot?: string | null,
+  evidenceMount?: GradingEvidenceMount | null,
+): GradingContainerLease {
+  const scope = job.credential_scope;
+  if (scope === null || scope.kind !== 'grading') {
+    throw scopedContainerFault(
+      `job ${job.job_id} has no grading credential scope; it cannot be bound to a grading container lease`,
+    );
+  }
+  const container = job.container;
+  if (container === null) {
+    throw scopedContainerFault(
+      `job ${job.job_id} recorded no grading container evidence`,
+    );
+  }
+  if (
+    container.name.trim() === '' ||
+    container.id === null ||
+    container.id.trim() === '' ||
+    /\s/.test(container.id) ||
+    !/^[0-9a-f]{64}$/.test(container.id)
+  ) {
+    throw scopedContainerFault(
+      `job ${job.job_id} recorded no single full container id for grading`,
+    );
+  }
+  if (container.mount_signature.trim() === '') {
+    throw scopedContainerFault(
+      `job ${job.job_id} recorded a blank grading container mount signature`,
+    );
+  }
+  // Task 9 records the mount roots alongside its grading lease.  Accept the
+  // optional argument during the handoff so older in-memory callers can fail
+  // closed until those fields are present, without fabricating paths here.
+  const recorded = container as typeof container & {
+    grading_mounts?: GradingMounts;
+    grading_evidence_mount?: GradingEvidenceMount | null;
+  };
+  const selectedMounts = mounts ?? recorded.grading_mounts;
+  if (selectedMounts === undefined) {
+    throw scopedContainerFault(
+      `job ${job.job_id} recorded no grading mount roots; refusing lease recovery`,
+    );
+  }
+  // The private credential root is runtime-only. Recovery can still return a
+  // fixed-ID lease with a null root after material removal; lifecycle callers
+  // need only the recorded identity, scope, and public mount topology.
+  const selectedCredentialRoot = gradingCredentialRoot ?? null;
+  const checkedMounts = GradingMountsSchema.parse(selectedMounts);
+  const selectedEvidence =
+    evidenceMount === undefined
+      ? (recorded.grading_evidence_mount ?? null)
+      : evidenceMount;
+  const checkedEvidence =
+    selectedEvidence === null
+      ? null
+      : GradingEvidenceMountSchema.parse(selectedEvidence);
+  if (checkedEvidence === null) {
+    throw scopedContainerFault(
+      `job ${job.job_id} recorded no normalized grading evidence mount; refusing lease recovery`,
+    );
+  }
+  return {
+    name: container.name,
+    id: container.id,
+    imageId: container.image_id,
+    mountSignature: container.mount_signature,
+    credentialScope: scope,
+    gradingMounts: checkedMounts,
+    gradingEvidenceMount: checkedEvidence,
+    gradingCredentialRoot: selectedCredentialRoot,
   };
 }

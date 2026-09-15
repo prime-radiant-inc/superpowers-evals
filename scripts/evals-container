@@ -12,6 +12,10 @@ options:
   --env-file <file>
   --auth <codex|gemini|kimi|pi>=<dir>
   --no-default-auth                (up: no host-home fallbacks; requires --env-file)
+  --grading-input <absolute-dir>   (up: retained grading input, read-only)
+  --grading-output <absolute-dir>  (up: published grades, writable)
+  --grading-credentials <absolute-dir> (up: grading-only private JSON, read-only)
+  --grading-evidence <absolute-dir> (up: normalized evidence mirror, read-only)
   --expected-container-id <id>   (exec only)
   --exec-env-file <file>         (exec only, requires --expected-container-id)
 USAGE
@@ -46,6 +50,29 @@ validate_no_follow_file() {
   done
   [[ -f "$path" ]] || die "$label is not a regular file: $path"
   [[ -r "$path" ]] || die "$label is not readable: $path"
+}
+
+# Validate an absolute directory component by component WITHOUT following a
+# symlink. Grading roots are bind sources, so a symlink alias would make the
+# observed mount differ from the authority that selected it.
+validate_no_follow_dir() {
+  local path=$1 label=$2 component rest path_so_far=""
+  [[ "$path" == /* ]] || die "$label must be an absolute path: $path"
+  rest=${path#/}
+  while [[ -n "$rest" ]]; do
+    component=${rest%%/*}
+    if [[ "$component" == "$rest" ]]; then
+      rest=""
+    else
+      rest=${rest#*/}
+    fi
+    [[ -n "$component" && "$component" != "." && "$component" != ".." ]] \
+      || die "$label has an unsafe path component: $path"
+    path_so_far="$path_so_far/$component"
+    [[ ! -L "$path_so_far" ]] \
+      || die "$label reaches a symlink component: $path_so_far"
+  done
+  [[ -d "$path" ]] || die "$label is not a directory: $path"
 }
 
 physical_dir() {
@@ -87,6 +114,11 @@ auth_pi_explicit=false
 no_default_auth=false
 expected_container_id=""
 exec_env_file=""
+grading_input=""
+grading_output=""
+grading_credentials=""
+grading_evidence=""
+grading_mode=false
 
 parse_auth() {
   local spec name dir
@@ -156,6 +188,30 @@ while [[ $# -gt 0 ]]; do
       no_default_auth=true
       shift
       ;;
+    --grading-input)
+      [[ $# -ge 2 ]] || die "missing value for --grading-input"
+      [[ -n "$2" ]] || die "empty value for --grading-input"
+      grading_input=$2
+      shift 2
+      ;;
+    --grading-output)
+      [[ $# -ge 2 ]] || die "missing value for --grading-output"
+      [[ -n "$2" ]] || die "empty value for --grading-output"
+      grading_output=$2
+      shift 2
+      ;;
+    --grading-credentials)
+      [[ $# -ge 2 ]] || die "missing value for --grading-credentials"
+      [[ -n "$2" ]] || die "empty value for --grading-credentials"
+      grading_credentials=$2
+      shift 2
+      ;;
+    --grading-evidence)
+      [[ $# -ge 2 ]] || die "missing value for --grading-evidence"
+      [[ -n "$2" ]] || die "empty value for --grading-evidence"
+      grading_evidence=$2
+      shift 2
+      ;;
     --expected-container-id)
       [[ $# -ge 2 ]] || die "missing value for --expected-container-id"
       [[ -n "$2" ]] || die "empty value for --expected-container-id"
@@ -192,6 +248,37 @@ done
 
 [[ -n "$command" ]] || die "missing command"
 
+if [[ -n "$grading_input" || -n "$grading_output" || -n "$grading_credentials" || -n "$grading_evidence" ]]; then
+  grading_mode=true
+fi
+
+if [[ "$grading_mode" == true ]]; then
+  [[ "$command" == up ]] || die "grading mount options are valid only for up"
+  [[ -n "$grading_input" && -n "$grading_output" ]] \
+    || die "--grading-input and --grading-output must be supplied together"
+  [[ "$env_file_explicit" != true && -z "$env_file" ]] \
+    || die "grading up cannot use --env-file or ambient credential env files"
+  [[ "$no_default_auth" != true ]] \
+    || die "grading up does not accept --no-default-auth"
+  [[ "$auth_codex_explicit" != true && "$auth_gemini_explicit" != true \
+    && "$auth_kimi_explicit" != true && "$auth_pi_explicit" != true ]] \
+    || die "grading up cannot use subject OAuth mounts"
+  validate_no_follow_dir "$grading_input" "grading input"
+  validate_no_follow_dir "$grading_output" "grading output"
+  grading_input=$(physical_dir "$grading_input")
+  grading_output=$(physical_dir "$grading_output")
+  if [[ -n "$grading_credentials" ]]; then
+    validate_no_follow_dir "$grading_credentials" "grading credentials"
+    grading_credentials=$(physical_dir "$grading_credentials")
+  fi
+  if [[ -n "$grading_evidence" ]]; then
+    validate_no_follow_dir "$grading_evidence" "grading evidence"
+    grading_evidence=$(physical_dir "$grading_evidence")
+  fi
+elif [[ -n "$grading_credentials" ]]; then
+  die "--grading-credentials requires paired grading input/output mounts"
+fi
+
 case "$command" in
   build|up|down|status|shell|exec)
     ;;
@@ -220,7 +307,7 @@ fi
 # Scoped up must never silently discover a repo-default credential env
 # file: --no-default-auth requires the caller to pass --env-file explicitly
 # (the appliance always passes the projected active agent.env).
-if [[ "$command" == up && "$no_default_auth" == true && "$env_file_explicit" != true ]]; then
+if [[ "$grading_mode" != true && "$command" == up && "$no_default_auth" == true && "$env_file_explicit" != true ]]; then
   die "--no-default-auth requires an explicit --env-file; scoped up never discovers repo-default credential env files"
 fi
 
@@ -270,7 +357,11 @@ resolve_gauntlet_root() {
   reject_mount_source "Gauntlet root" "$gauntlet_root"
 }
 
-if [[ "$env_file_explicit" == true ]]; then
+if [[ "$grading_mode" == true ]]; then
+  # Grading is explicitly zero-auth. Do not discover .env.container/.env and
+  # do not carry an operator bundle into the container.
+  env_file=""
+elif [[ "$env_file_explicit" == true ]]; then
   [[ -f "$env_file" ]] || die "env file does not exist: $env_file"
   [[ -r "$env_file" ]] || die "env file is not readable: $env_file"
   env_file=$(physical_file "$env_file")
@@ -299,33 +390,43 @@ reject_mount_source() {
 if [[ "$auth_codex_explicit" == true ]]; then
   validate_auth_dir codex "$auth_codex"
   auth_codex=$(physical_dir "$auth_codex")
-elif [[ "$no_default_auth" != true && -d "$HOME/.codex" ]]; then
+elif [[ "$grading_mode" != true && "$no_default_auth" != true && -d "$HOME/.codex" ]]; then
   auth_codex=$(physical_dir "$HOME/.codex")
 fi
 
 if [[ "$auth_gemini_explicit" == true ]]; then
   validate_auth_dir gemini "$auth_gemini"
   auth_gemini=$(physical_dir "$auth_gemini")
-elif [[ "$no_default_auth" != true && -d "$HOME/.gemini" ]]; then
+elif [[ "$grading_mode" != true && "$no_default_auth" != true && -d "$HOME/.gemini" ]]; then
   auth_gemini=$(physical_dir "$HOME/.gemini")
 fi
 
 if [[ "$auth_kimi_explicit" == true ]]; then
   validate_auth_dir kimi "$auth_kimi"
   auth_kimi=$(physical_dir "$auth_kimi")
-elif [[ "$no_default_auth" != true && -d "$HOME/.kimi-code" ]]; then
+elif [[ "$grading_mode" != true && "$no_default_auth" != true && -d "$HOME/.kimi-code" ]]; then
   auth_kimi=$(physical_dir "$HOME/.kimi-code")
 fi
 
 if [[ "$auth_pi_explicit" == true ]]; then
   validate_auth_dir pi "$auth_pi"
   auth_pi=$(physical_dir "$auth_pi")
-elif [[ "$no_default_auth" != true && -d "$HOME/.pi" ]]; then
+elif [[ "$grading_mode" != true && "$no_default_auth" != true && -d "$HOME/.pi" ]]; then
   auth_pi=$(physical_dir "$HOME/.pi")
 fi
 
 reject_mount_source "evals root" "$evals_root"
 reject_mount_source "Superpowers root" "$superpowers_root"
+if [[ "$grading_mode" == true ]]; then
+  reject_mount_source "grading input" "$grading_input"
+  reject_mount_source "grading output" "$grading_output"
+  if [[ -n "$grading_credentials" ]]; then
+    reject_mount_source "grading credentials" "$grading_credentials"
+  fi
+  if [[ -n "$grading_evidence" ]]; then
+    reject_mount_source "grading evidence" "$grading_evidence"
+  fi
+fi
 if [[ -n "$env_file" ]]; then
   reject_mount_source "env file" "$env_file"
 fi
@@ -340,6 +441,40 @@ if [[ -n "$auth_kimi" ]]; then
 fi
 if [[ -n "$auth_pi" ]]; then
   reject_mount_source "pi auth" "$auth_pi"
+fi
+
+paths_overlap() {
+  local a=$1 b=$2
+  [[ "$a" == "$b" || "$a" == "$b"/* || "$b" == "$a"/* ]]
+}
+
+if [[ "$grading_mode" == true ]]; then
+  # A writable grading destination must never alias retained evidence, the
+  # read-only results source, or the code trees. This also prevents a nested
+  # writable bind from defeating the read-only alias mount below it.
+  if paths_overlap "$grading_output" "$grading_input"; then
+    die "grading output overlaps retained grading input"
+  fi
+  if [[ -n "$grading_credentials" ]] && paths_overlap "$grading_credentials" "$grading_input"; then
+    die "grading credentials overlap retained grading input"
+  fi
+  if [[ -n "$grading_evidence" ]] && paths_overlap "$grading_evidence" "$grading_input"; then
+    die "grading evidence overlaps retained grading input"
+  fi
+  for protected in "$evals_root" "$superpowers_root" "$evals_root/results"; do
+    if paths_overlap "$grading_output" "$protected"; then
+      die "grading output overlaps protected source: $protected"
+    fi
+    if [[ -n "$grading_credentials" ]] && paths_overlap "$grading_credentials" "$protected"; then
+      die "grading credentials overlap protected source: $protected"
+    fi
+    if [[ -n "$grading_evidence" ]] && paths_overlap "$grading_evidence" "$protected"; then
+      die "grading evidence overlaps protected source: $protected"
+    fi
+  done
+  if [[ -n "$grading_evidence" && -n "$grading_credentials" ]] && paths_overlap "$grading_evidence" "$grading_credentials"; then
+    die "grading evidence overlaps grading credentials"
+  fi
 fi
 
 container_exists() {
@@ -357,7 +492,8 @@ mount_config_explicit() {
     || "$auth_gemini_explicit" == true \
     || "$auth_kimi_explicit" == true \
     || "$auth_pi_explicit" == true \
-    || "$no_default_auth" == true ]]
+    || "$no_default_auth" == true \
+    || "$grading_mode" == true ]]
 }
 
 ensure_private_results_root() {
@@ -422,6 +558,43 @@ scoped_probe_with_rollback() {
   fi
 }
 
+# Grading up probes only its writable publication root. Retained input and
+# results are deliberately read-only, so writing the legacy results probe
+# would incorrectly make a valid grading container fail (or mutate evidence).
+run_grading_output_probe() {
+  local target=$1
+  local cleanup_probe host_probe_path probe probe_name
+  probe_name=".evals-container-grading-probe.$$.$RANDOM"
+  host_probe_path="$grading_output/$probe_name"
+  probe='set -euo pipefail
+grades_dir=/run/quorum/grading-output
+test -d "$grades_dir"
+test -w "$grades_dir"
+: > "$grades_dir/'"$probe_name"'"'
+  cleanup_probe='rm -f /run/quorum/grading-output/'"$probe_name"
+
+  if ! docker exec "$target" bash -lc "$probe"; then
+    return 1
+  fi
+  if [[ ! -f "$host_probe_path" ]]; then
+    docker exec "$target" bash -lc "$cleanup_probe" >/dev/null 2>&1 || true
+    return 2
+  fi
+  rm -f "$host_probe_path" || true
+}
+
+grading_probe_with_rollback() {
+  local target=$1
+  local probe_status=0
+  run_grading_output_probe "$target" || probe_status=$?
+  if [[ "$probe_status" != 0 ]]; then
+    if ! docker rm -f "$target" >/dev/null 2>&1; then
+      die "grading up failed its output probe at /run/quorum/grading-output and rollback of container $target also failed"
+    fi
+    die "grading up failed its output probe at /run/quorum/grading-output; rolled back container $target"
+  fi
+}
+
 # Roll back exactly one captured container id, preserving the original
 # failure reason and appending a rollback failure without secret values.
 scoped_rollback_or_die() {
@@ -433,12 +606,20 @@ scoped_rollback_or_die() {
 }
 
 run_up() {
-  ensure_private_results_root
+  if [[ "$grading_mode" != true ]]; then
+    ensure_private_results_root
+  fi
   local container_home=/workspace/evals/results/.container-home
+  local runtime_dir="$evals_root/results/.container-runtime"
+  if [[ "$grading_mode" == true ]]; then
+    # Grading input and output are retained/published roots. Keep wrapper
+    # bookkeeping in the container's ephemeral /tmp and outside both roots.
+    container_home=/tmp/quorum-grading-home
+    runtime_dir="$evals_root/results/.container-runtime-grading-$container_name"
+  fi
   local container_cache_home="$container_home/.cache"
   local container_config_home="$container_home/.config"
   local container_state_home="$container_home/.local/state"
-  local runtime_dir="$evals_root/results/.container-runtime"
   local passwd_file="$runtime_dir/passwd"
   local group_file="$runtime_dir/group"
 
@@ -500,13 +681,27 @@ run_up() {
   } > "$group_file"
   chmod 0644 "$passwd_file" "$group_file"
 
-  add_bind_mount "$evals_root" /workspace/evals
-  add_bind_mount "$superpowers_root" /workspace/superpowers
-  add_bind_mount "$evals_root/results" /workspace/evals/results
+  if [[ "$grading_mode" == true ]]; then
+    add_bind_mount "$evals_root" /workspace/evals ",readonly"
+    add_bind_mount "$superpowers_root" /workspace/superpowers ",readonly"
+    add_bind_mount "$evals_root/results" /workspace/evals/results ",readonly"
+    add_bind_mount "$grading_output" /run/quorum/grading-output
+    add_bind_mount "$grading_input" /run/quorum/grading-input ",readonly"
+    if [[ -n "$grading_evidence" ]]; then
+      add_bind_mount "$grading_evidence" /run/quorum/grading-evidence ",readonly"
+    fi
+    if [[ -n "$grading_credentials" ]]; then
+      add_bind_mount "$grading_credentials" /run/quorum/grading-credentials ",readonly"
+    fi
+  else
+    add_bind_mount "$evals_root" /workspace/evals
+    add_bind_mount "$superpowers_root" /workspace/superpowers
+    add_bind_mount "$evals_root/results" /workspace/evals/results
+  fi
   add_bind_mount "$passwd_file" /etc/passwd ",readonly"
   add_bind_mount "$group_file" /etc/group ",readonly"
 
-  if [[ -n "$env_file" ]]; then
+  if [[ "$grading_mode" != true && -n "$env_file" ]]; then
     add_bind_mount "$env_file" /run/evals/credentials.env ",readonly"
   fi
   if [[ -n "$auth_codex" ]]; then
@@ -537,10 +732,19 @@ run_up() {
     --env "XDG_STATE_HOME=$container_state_home"
     --env "TMPDIR=/tmp"
   )
+  if [[ "$grading_mode" == true && -n "$grading_credentials" ]]; then
+    run_args+=(--env "QUORUM_GRADING_CREDENTIALS_DIR=/run/quorum/grading-credentials")
+  fi
+  if [[ "$grading_mode" == true ]]; then
+    run_args+=(--env "QUORUM_GRADING_CONTAINER=1")
+    if [[ -n "$grading_evidence" ]]; then
+      run_args+=(--env "QUORUM_GRADING_EVIDENCE_MANIFEST=/run/quorum/grading-evidence/manifest.json")
+    fi
+  fi
   run_args+=("${provenance_env[@]+"${provenance_env[@]}"}")
   run_args+=("${mounts[@]}")
   local cidfile="" cid_dir=""
-  if [[ "$no_default_auth" == true ]]; then
+  if [[ "$grading_mode" == true || "$no_default_auth" == true ]]; then
     # Scoped up: docker itself records the created container's full id in a
     # PRIVATE cidfile, and that file is the rollback AUTHORITY. Docker
     # REFUSES an existing --cidfile path, so the file must not exist yet:
@@ -568,7 +772,7 @@ run_up() {
     bash -lc 'mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" && exec sleep infinity'
   )
 
-  if [[ "$no_default_auth" == true ]]; then
+  if [[ "$grading_mode" == true || "$no_default_auth" == true ]]; then
     if ! stdout_id=$(docker run "${run_args[@]}"); then
       rm -rf "$cid_dir"
       die "docker run failed for $container_name"
@@ -598,7 +802,11 @@ run_up() {
     if [[ -n "$reason" ]]; then
       scoped_rollback_or_die "$authority_id" "$reason for $container_name"
     fi
-    scoped_probe_with_rollback "$authority_id"
+    if [[ "$grading_mode" == true ]]; then
+      grading_probe_with_rollback "$authority_id"
+    else
+      scoped_probe_with_rollback "$authority_id"
+    fi
     printf '%s\n' "$authority_id"
     return 0
   fi
