@@ -177,3 +177,72 @@ native records provide the actual appliance evidence.
 Semantic comparison against the retained full-review misses is a separate,
 later experiment. The interface makes that comparison possible; scripted
 transport checks cannot show that a replacement grader judges better.
+
+## Post-review closing qualification
+
+The final production change is quorum
+`b23bcfd00c2ba21269b0ffe5a52b3612b4afe20d`; Gauntlet remains
+`a838f58c1e51ee0c75d33460f52e0105f95ec7ee`. The later quorum commit
+`89cfd0d6cb4790c7dfe48cc94d4aecc3163d9dc5` changes only the optional-child
+guard in `test/grading-cli-signal.test.ts`. It does not change production
+source or the installed-helper implementation qualified at `b23bcfd0`.
+
+The full repository check at `b23bcfd0` exited 0. Biome checked 624 files with
+no fixes, TypeScript compilation passed, the core suite passed **4,048 tests**
+with **14 skipped, 0 failed and 22,304 assertions**, and the dashboard passed
+**144 tests, 0 failed and 393 assertions**. The exact output is in the
+[post-review full-check log](../../.superpowers/qualification/2026-09-14-extract-grader/quorum-post-review-check.log).
+
+The final affected Linux run used the existing native image in an isolated
+`docker run --rm --init` container because the canonical appliance host lock
+configuration conflicts with unit fixtures that inject their own lock paths.
+At the test-only revision `89cfd0d6`, all 11 affected files passed: **222
+tests, 0 failed and 1,302 assertions**. See the
+[final native affected log](../../.superpowers/qualification/2026-09-14-extract-grader/native-post-review-affected-final.log).
+
+The negative runs retain equal billing:
+
+- Running the affected files at `89cfd0d6` with the canonical host
+  configuration produced **204 passes, 18 failures and 1,175 assertions**. The
+  failures report that fixture lock requests disagree with the canonical
+  appliance lock; this run was not counted as a product pass. See the
+  [host-configuration failure log](../../.superpowers/qualification/2026-09-14-extract-grader/native-post-review-affected-host-config-failure.log).
+- The earlier isolated run at `b23bcfd0` produced **220 passes, 2 failures and
+  1,290 assertions**. Both real signal tests reached descendant settlement and
+  then failed because the test helper compared an omitted child's optional
+  `exitCode` with `null`. The test-only `89cfd0d6` guard correction produced the
+  222-test green result above. See the
+  [R-M1 negative log](../../.superpowers/qualification/2026-09-14-extract-grader/native-post-review-affected.log).
+
+Installed helper job `job-20260916T012649Z-a429` ran the production
+`b23bcfd0` checkout with Gauntlet `a838f58` and completed **2 passes, 0
+failures and 0 refusals**. Exported-source grade
+`3cbea44b-66db-446c-89ac-ed58d788a589` and direct-source grade
+`7057e008-66d3-47db-97ce-2d4f182de86c` each matched ordinary preparation of
+the source named by the frozen request across evidence digest, complete file
+inventory, completion, historical checks, limitations, provenance and source
+identity. Both retained the raw session and the passing and failing historical
+checks while excluding prior judge text. Their checkers observed actual Linux
+`EROFS`, and both checks recorded `cleanup_complete: true`. The
+[authoritative closing record](../../.superpowers/qualification/2026-09-14-extract-grader/native-appliance/records/post-review-qualification-final.json),
+[parity record](../../.superpowers/qualification/2026-09-14-extract-grader/native-appliance/records/post-review-parity.json),
+[status](../../.superpowers/qualification/2026-09-14-extract-grader/native-appliance/records/post-review-status.json),
+[show](../../.superpowers/qualification/2026-09-14-extract-grader/native-appliance/records/post-review-show.json),
+and [costs](../../.superpowers/qualification/2026-09-14-extract-grader/native-appliance/records/post-review-costs.json)
+preserve the exact helper results.
+
+All 19 original source entries, including the dependency and unrelated-home
+symlinks omitted from checker input, remained unchanged. The asserted-empty
+credential scope left no credential bundle; no pilot container or shared lease
+remained. Cleanup restored the original shared image
+`sha256:472c7b14f2f9f83ea79c0f6826d96283e9bf2db953911918ab9d474704ccbfb0`,
+and the canonical appliance doctor finished healthy. See the
+[post-run inventory](../../.superpowers/qualification/2026-09-14-extract-grader/native-appliance/records/post-review-after.json),
+[cleanup record](../../.superpowers/qualification/2026-09-14-extract-grader/native-appliance/records/post-review-cleanup.json),
+and [canonical doctor](../../.superpowers/qualification/2026-09-14-extract-grader/native-appliance/records/post-review-canonical-doctor.json).
+
+The earlier bounded-cancellation result remains revision-scoped evidence and
+was not rerun or attributed to this parity job. This closing qualification
+establishes retained-input parity, helper operation, read-only evidence and
+cleanup for the recorded fixtures. It makes no claim about semantic grading
+accuracy.
