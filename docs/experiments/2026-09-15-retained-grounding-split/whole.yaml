@@ -1,0 +1,10 @@
+schema_version: 1
+name: whole-rubric-sonnet5
+rubric: retained
+checks:
+  - id: whole
+    checker: gauntlet-assess
+    criteria: [criterion-001, criterion-002, criterion-003, criterion-004, criterion-005, criterion-006]
+    credential: sonnet5
+    timeout_seconds: 600
+    config: {}

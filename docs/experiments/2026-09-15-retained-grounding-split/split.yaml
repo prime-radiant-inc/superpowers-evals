@@ -1,0 +1,16 @@
+schema_version: 1
+name: split-grounding-sonnet5
+rubric: retained
+checks:
+  - id: findings
+    checker: gauntlet-assess
+    criteria: [criterion-001, criterion-002, criterion-003, criterion-004, criterion-005]
+    credential: sonnet5
+    timeout_seconds: 600
+    config: {}
+  - id: grounding
+    checker: gauntlet-assess
+    criteria: [criterion-006]
+    credential: sonnet5
+    timeout_seconds: 600
+    config: {}

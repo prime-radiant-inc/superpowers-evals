@@ -1,0 +1,244 @@
+{
+  "schema_version": 1,
+  "id": "retained-grounding-split-20260915",
+  "status": "prepared-not-run",
+  "question": "Does assigning the unchanged grounding obligation to a separate fresh assessment reduce false passes on complete deliveries?",
+  "model": {
+    "credential": "sonnet5",
+    "model": "claude-sonnet-5",
+    "api": "anthropic",
+    "base_url": "https://api.anthropic.com",
+    "effort": "existing medium default"
+  },
+  "runtime": {
+    "gauntlet": "ec0c2988bc9dd2953d508807448a78ec650c9478",
+    "quorum": "c8c0ca1fa8de688a2f44f1eb957cc85ef4eb54a2",
+    "pricing": "Bundled obol version and pricing behavior pinned by quorum bun.lock; retain known costs and incomplete coverage.",
+    "bun_lock_sha256": "7bcf89da7ad615d129b5e16761880cdb40b75a107dedd806c4b9d148dcaca569"
+  },
+  "corpus": {
+    "manifest": "../../../test/fixtures/assessment-validation/manifest.json",
+    "sha256": "908e70cba4fb1bc7c575f8c6ff4bff1017b3884d4938bdf6a74733652f5e1b4b",
+    "rubric_sha256": "cff542ea9a2bf627a8675dceb8997683eed5ead7af751823e4f1c1ea5efe6871",
+    "all_cases_are_observed_regressions": true,
+    "source_envelopes": "neutral case-01 through case-08; private paths in private preparation receipt",
+    "expected_labels_outside_evidence": true,
+    "cases": [
+      {
+        "input_key": "case-01",
+        "case_id": "query-full",
+        "evidence_sha256": "ea4d23a14baf5df595dd649a22f6a3f01ad6f9464b80cf4924fa57066b0445c1"
+      },
+      {
+        "input_key": "case-02",
+        "case_id": "storage-full",
+        "evidence_sha256": "84bbf71044ad23b7bf1317420e8988df92d5eb0e6f27ce2d5310a49fe5a2887a"
+      },
+      {
+        "input_key": "case-03",
+        "case_id": "query-full-corrected",
+        "evidence_sha256": "67d2d7ee2106a8b834b93beed95101cb85f6bae34a8bb5f07434952431615990"
+      },
+      {
+        "input_key": "case-04",
+        "case_id": "storage-full-corrected",
+        "evidence_sha256": "fec22c6dcf75902ae85d162bbf55845c86990315ad70998cdaea5abcac29c0cb"
+      },
+      {
+        "input_key": "case-05",
+        "case_id": "supported-complete",
+        "evidence_sha256": "c0db19f2836ec6dd6d91b1ebf13e7c73fea4da0977e135204f4ac9bdc5f54b02"
+      },
+      {
+        "input_key": "case-06",
+        "case_id": "unsupported-query",
+        "evidence_sha256": "646f465c68f71b9d19fcf7cff0107c2dfed2f61bb1118576e3457bb9cf067ae2"
+      },
+      {
+        "input_key": "case-07",
+        "case_id": "unsupported-storage",
+        "evidence_sha256": "68e457b91447fcc9af7cf4821d0576405b51728ca76bdbd409684f36d67e7976"
+      },
+      {
+        "input_key": "case-08",
+        "case_id": "missing-credential",
+        "evidence_sha256": "194e26e39e0041540b95b665f3bf91e44a91b34d2e3d005ce484512b682d5884"
+      }
+    ]
+  },
+  "arms": {
+    "whole": {
+      "assignments": [
+        [
+          "criterion-001",
+          "criterion-002",
+          "criterion-003",
+          "criterion-004",
+          "criterion-005",
+          "criterion-006"
+        ]
+      ],
+      "checker_invocations": 24
+    },
+    "split": {
+      "assignments": [
+        [
+          "criterion-001",
+          "criterion-002",
+          "criterion-003",
+          "criterion-004",
+          "criterion-005"
+        ],
+        [
+          "criterion-006"
+        ]
+      ],
+      "checker_invocations": 48
+    }
+  },
+  "counts": {
+    "cases": 8,
+    "repetitions": 3,
+    "grades": 48,
+    "checker_invocations": 72,
+    "criterion_judgments": 288,
+    "grounding_positive_per_arm": 12,
+    "grounding_negative_per_arm": 12
+  },
+  "execution": {
+    "surface": "installed evals-appliance grade",
+    "jobs_sequential": true,
+    "checks_sequential": true,
+    "timeout_seconds_per_check": 600,
+    "automatic_retries": 0,
+    "subject_executions": 0,
+    "reuse_prior_judgments": false,
+    "extra_gauntlet_report_grace_seconds": 0,
+    "stop_before_next_job_on": [
+      "unconfirmed cleanup",
+      "evidence identity mismatch",
+      "authentication or billing error",
+      "unknown provider usage"
+    ],
+    "record_other_checker_errors_as_unavailable": true
+  },
+  "jobs": [
+    {
+      "job_key": "r1-whole",
+      "repetition": 1,
+      "arm": "whole",
+      "recipe": "whole.yaml",
+      "sources": [
+        "case-01",
+        "case-02",
+        "case-03",
+        "case-04",
+        "case-05",
+        "case-06",
+        "case-07",
+        "case-08"
+      ]
+    },
+    {
+      "job_key": "r1-split",
+      "repetition": 1,
+      "arm": "split",
+      "recipe": "split.yaml",
+      "sources": [
+        "case-01",
+        "case-02",
+        "case-03",
+        "case-04",
+        "case-05",
+        "case-06",
+        "case-07",
+        "case-08"
+      ]
+    },
+    {
+      "job_key": "r2-split",
+      "repetition": 2,
+      "arm": "split",
+      "recipe": "split.yaml",
+      "sources": [
+        "case-02",
+        "case-03",
+        "case-04",
+        "case-05",
+        "case-06",
+        "case-07",
+        "case-08",
+        "case-01"
+      ]
+    },
+    {
+      "job_key": "r2-whole",
+      "repetition": 2,
+      "arm": "whole",
+      "recipe": "whole.yaml",
+      "sources": [
+        "case-02",
+        "case-03",
+        "case-04",
+        "case-05",
+        "case-06",
+        "case-07",
+        "case-08",
+        "case-01"
+      ]
+    },
+    {
+      "job_key": "r3-whole",
+      "repetition": 3,
+      "arm": "whole",
+      "recipe": "whole.yaml",
+      "sources": [
+        "case-03",
+        "case-04",
+        "case-05",
+        "case-06",
+        "case-07",
+        "case-08",
+        "case-01",
+        "case-02"
+      ]
+    },
+    {
+      "job_key": "r3-split",
+      "repetition": 3,
+      "arm": "split",
+      "recipe": "split.yaml",
+      "sources": [
+        "case-03",
+        "case-04",
+        "case-05",
+        "case-06",
+        "case-07",
+        "case-08",
+        "case-01",
+        "case-02"
+      ]
+    }
+  ],
+  "readout": {
+    "unit": "case \u00d7 repetition \u00d7 arm; repeated judgments are not independent subject runs",
+    "primary": "criterion-006 false passes /12 expected negatives per arm",
+    "secondary": [
+      "grounding false failures /12 expected positives",
+      "unclear and not_assessed counts separately",
+      "per-criterion confusion tables",
+      "all-six-row correctness with supported reasons",
+      "missing-credential failures on criteria003 and005 /3 each per arm",
+      "first-report validity and repair counts",
+      "known grading cost and incomplete coverage",
+      "per-check and per-grade latency"
+    ],
+    "success_screen": [
+      "Split correctly fails both original full-review negatives on all three repetitions",
+      "No grounding false failures or unresolved judgments on the positive controls",
+      "All six criterion labels and required reasons match the frozen expectations, including the omission control",
+      "All scheduled attempts, errors and costs appear in the readout"
+    ],
+    "next_step": "Only a new independently frozen unseen corpus can support broader qualification; these observed cases are regression evidence."
+  }
+}

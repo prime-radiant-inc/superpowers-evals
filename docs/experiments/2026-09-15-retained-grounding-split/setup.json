@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "status": "offline-ready; appliance staging in progress",
+  "runtime": {
+    "gauntlet": "ec0c2988bc9dd2953d508807448a78ec650c9478",
+    "quorum": "c8c0ca1fa8de688a2f44f1eb957cc85ef4eb54a2",
+    "pricing": "Bundled obol version and pricing behavior pinned by quorum bun.lock; retain known costs and incomplete coverage.",
+    "bun_lock_sha256": "7bcf89da7ad615d129b5e16761880cdb40b75a107dedd806c4b9d148dcaca569"
+  },
+  "original_evidence_files_verified": 534,
+  "cases_verified": 8,
+  "recipe_checks": [
+    {
+      "arm": "whole",
+      "sha256": "d7dfa0d7eb8d2be7ef7e04acee52aa5becee0cc6aa775ce35c01f8c85a2fca87"
+    },
+    {
+      "arm": "split",
+      "sha256": "e86e7d5bad00e7be709c83eff214cc49ad4ed9ed0e1994806912644748cc0b9a"
+    }
+  ],
+  "paired_source_hashes_match": true,
+  "sources_unchanged": true,
+  "labels_outside_evidence": true,
+  "provider_calls": 0,
+  "subject_executions": 0,
+  "live_jobs_submitted": 0,
+  "sources": [
+    {
+      "input_key": "case-01",
+      "normalized_sha256": "0cccde19b5182f3b845dfb71cb6aabddcd31674e12e86e973781b050618a2871",
+      "completion": "completed"
+    },
+    {
+      "input_key": "case-02",
+      "normalized_sha256": "2bd4cd108729b92d7687ca52483f936c7c66c5a49d6259780565f40a05561363",
+      "completion": "completed"
+    },
+    {
+      "input_key": "case-03",
+      "normalized_sha256": "ed19e3970ee58abee84df9e7b8b5482b250f303fbbcc3f47b6b12282ac4b5fea",
+      "completion": "completed"
+    },
+    {
+      "input_key": "case-04",
+      "normalized_sha256": "f41088f7919135860699904c1fd199df1b79cc21b5263a1c91a1a7b9c90e4844",
+      "completion": "completed"
+    },
+    {
+      "input_key": "case-05",
+      "normalized_sha256": "7e9ea2902243f0e69243d339685d306cc2ec1563613250ec81e126173d3ed048",
+      "completion": "unknown"
+    },
+    {
+      "input_key": "case-06",
+      "normalized_sha256": "9e5c1641a9dc53729f06517fa2e7d0e0e1f053080e84a1d162e7c1b394230c55",
+      "completion": "unknown"
+    },
+    {
+      "input_key": "case-07",
+      "normalized_sha256": "f8700174bac207abb7e13090e59a9cebdb3df8b2367cd67a6e91761610e5cf28",
+      "completion": "unknown"
+    },
+    {
+      "input_key": "case-08",
+      "normalized_sha256": "5002ca0cff59027aae4b339a8f638a00334d1a5e6e1dedd8d884f5b85c9e4e86",
+      "completion": "unknown"
+    }
+  ]
+}
