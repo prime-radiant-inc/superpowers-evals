@@ -22,7 +22,10 @@ import {
 } from '../src/appliance/types.ts';
 import { deleteProcessEnv, envSnapshot, setProcessEnv } from '../src/env.ts';
 import { evidenceDigest } from '../src/grading/files.ts';
-import { prepareRetainedInput } from '../src/grading/input.ts';
+import {
+  prepareRetainedInput,
+  stageRetainedSourceProjection,
+} from '../src/grading/input.ts';
 import {
   gradeRetainedRuns,
   readGradingCredentialEnvironment,
@@ -30,6 +33,7 @@ import {
   verifyGradingEvidenceMirror,
 } from '../src/grading/service.ts';
 import { allocateGrade } from '../src/grading/store.ts';
+import { writeAttemptManifest } from '../src/runner/manifest.ts';
 import { createGradingFixture } from './grading-fixture.ts';
 
 function loadedFixture(root: string): LoadedApplianceStateConfig {
@@ -384,6 +388,87 @@ test('grading service keeps one validated evidence manifest across two sources',
       'completed',
     ]);
     expect(grades.map((grade) => grade.summary)).toEqual(['pass', 'pass']);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('grading service consumes an explicitly bound staged source context', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const campaign = {
+      campaign_id: 'campaign-container-projection',
+      comparison_id: 'comparison-container-projection',
+      block_id: 'block-container-projection',
+      sample_id: 'sample-container-projection',
+      execution_attempt_id: 'attempt-container-projection',
+    };
+    const verdictPath = join(fixture.runDir, 'verdict.json');
+    const verdict = JSON.parse(readFileSync(verdictPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    verdict['campaign'] = campaign;
+    writeFileSync(verdictPath, `${JSON.stringify(verdict)}\n`);
+    mkdirSync(join(fixture.runDir, 'home', '.codex', 'sessions'), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(fixture.runDir, 'home', '.codex', 'sessions', 'rollout.jsonl'),
+      '{"type":"session_meta"}\n',
+    );
+    writeAttemptManifest(fixture.runDir, campaign);
+
+    const stagedSource = join(fixture.root, 'container-staged-source');
+    const projection = stageRetainedSourceProjection(
+      fixture.runDir,
+      stagedSource,
+    );
+    const prepRoot = join(fixture.root, 'container-stage-preparation');
+    mkdirSync(prepRoot, { recursive: true });
+    const input = prepareRetainedInput(
+      stagedSource,
+      allocateGrade(prepRoot, stagedSource),
+      projection.context,
+    );
+    const mirrorRoot = join(fixture.root, 'container-stage-mirror');
+    const evidencePath = 'source-0';
+    mkdirSync(mirrorRoot, { recursive: true });
+    cpSync(input.root, join(mirrorRoot, evidencePath), { recursive: true });
+    writeFileSync(
+      join(mirrorRoot, 'manifest.json'),
+      `${JSON.stringify({
+        schema_version: 1,
+        inputs: [
+          {
+            source_path: resolve(stagedSource),
+            evidence_path: evidencePath,
+            sha256: input.sha256,
+            source_context_path: projection.context.path,
+            source_context_sha256: projection.context.sha256,
+          },
+        ],
+      })}\n`,
+    );
+
+    const grades = await gradeRetainedRuns({
+      runPaths: [stagedSource],
+      recipePath: fixture.recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: 'gauntlet',
+      signal: new AbortController().signal,
+      gradingCredentialScope: DETERMINISTIC_SCOPE(),
+      gradingEvidence: { root: mirrorRoot },
+      gradingContainer: true,
+    });
+
+    expect(grades[0]?.status).toBe('completed');
+    expect(grades[0]?.summary).toBe('pass');
+    expect(input.provenance['authentication']).toBe('attempt-manifest');
+    expect(input.files.map((file) => file.path)).toContain(
+      'raw-sessions/codex/rollout.jsonl',
+    );
   } finally {
     fixture.cleanup();
   }

@@ -49,11 +49,13 @@ import {
   resolveGauntletLauncher,
   runGauntletCheck,
 } from './gauntlet.ts';
-import { prepareRetainedInput } from './input.ts';
 import {
-  authenticateRetainedSource,
-  readAuthenticatedSourceFile,
-} from './legacy-input.ts';
+  authenticateRetainedInputSource,
+  prepareRetainedInput,
+  type RetainedSourceContextBinding,
+  RetainedSourceContextBindingSchema,
+} from './input.ts';
+import { readAuthenticatedSourceFile } from './legacy-input.ts';
 import {
   gradeSummary,
   loadRecipeBytes,
@@ -436,6 +438,8 @@ function manifestBindingSignature(manifest: GradingEvidenceManifest): string {
         source_path: entry.source_path,
         evidence_path: entry.evidence_path,
         sha256: entry.sha256,
+        source_context_path: entry.source_context_path,
+        source_context_sha256: entry.source_context_sha256,
       })),
   });
 }
@@ -689,12 +693,15 @@ function criterionTable(rubric: Rubric, ids: readonly string[]): Criterion[] {
   const byId = new Map(
     rubric.criteria.map((criterion) => [criterion.criterion_id, criterion]),
   );
-  return ids.map((id) => {
+  for (const id of ids) {
     const criterion = byId.get(id);
     if (criterion === undefined)
       throw new Error(`unknown rubric criterion: ${id}`);
-    return criterion;
-  });
+  }
+  const assigned = new Set(ids);
+  return rubric.criteria.filter((criterion) =>
+    assigned.has(criterion.criterion_id),
+  );
 }
 
 function sameConnection(
@@ -889,7 +896,11 @@ export function publishGradingRefusal(
 
 export const publishRetainedGradingRefusal = publishGradingRefusal;
 
-function retainedRubric(runPath: string, input: GradingInput): Rubric {
+function retainedRubric(
+  runPath: string,
+  input: GradingInput,
+  sourceContext?: RetainedSourceContextBinding,
+): Rubric {
   if (input.source.mode !== 'conversation') {
     throw new Error(
       "recipe rubric 'retained' requires a retained conversation rubric; provide an explicit rubric for a legacy source",
@@ -898,7 +909,7 @@ function retainedRubric(runPath: string, input: GradingInput): Rubric {
   // The conversation adapter authenticates and copies the evidence snapshot;
   // read the admitted source rubric through the same pinned boundary so a
   // post-authentication replacement cannot silently change the selected card.
-  const source = authenticateRetainedSource(runPath);
+  const source = authenticateRetainedInputSource(runPath, sourceContext);
   const bytes = readAuthenticatedSourceFile(
     source,
     'conversation-input/rubric.md',
@@ -994,6 +1005,7 @@ function prepareRuntime(
   baseEnv: Readonly<Record<string, string>>,
   binary: string,
   gradingScope: GradingCredentialScope | undefined,
+  sourceContext?: RetainedSourceContextBinding,
 ): PreparedRuntime {
   let input: GradingInput | null = null;
   let rubric: Rubric | null = explicitRubric;
@@ -1001,10 +1013,10 @@ function prepareRuntime(
   const connections = new Map<string, Connection | null>();
   const implementations: CheckerImplementation[] = [];
   try {
-    input = prepareRetainedInput(runPath, allocation);
+    input = prepareRetainedInput(runPath, allocation, sourceContext);
     rubric =
       recipe.rubric === 'retained'
-        ? retainedRubric(runPath, input)
+        ? retainedRubric(runPath, input, sourceContext)
         : explicitRubric;
     if (rubric === null)
       throw new Error('grading recipe did not select a rubric');
@@ -1714,6 +1726,17 @@ export async function gradeRetainedRuns(args: {
       continue;
     }
     try {
+      const manifestEntry = gradingManifest?.inputs.find(
+        (entry) => entry.source_path === runPath,
+      );
+      const sourceContext =
+        manifestEntry?.source_context_path === undefined ||
+        manifestEntry.source_context_sha256 === undefined
+          ? undefined
+          : RetainedSourceContextBindingSchema.parse({
+              path: manifestEntry.source_context_path,
+              sha256: manifestEntry.source_context_sha256,
+            });
       prepared[index] = prepareRuntime(
         allocation,
         runPath,
@@ -1725,6 +1748,7 @@ export async function gradeRetainedRuns(args: {
         baseEnv,
         args.gauntletBin,
         gradingScope,
+        sourceContext,
       );
     } catch (error: unknown) {
       const metadata =

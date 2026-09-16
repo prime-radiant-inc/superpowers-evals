@@ -29,6 +29,7 @@ import {
   readGradingCheckerFacts,
 } from '../src/appliance/grading-results.ts';
 import { createJob, readJob, updateJob } from '../src/appliance/jobs.ts';
+import { acquireMutationLease } from '../src/appliance/locks.ts';
 import { cancelJob } from '../src/appliance/process.ts';
 import {
   costsPayload,
@@ -195,6 +196,123 @@ function refusedGrade(gradeId: string, sourcePath: string): unknown {
     error: 'retained source was not terminal',
   };
 }
+
+function usageValue(cost: number | null) {
+  return {
+    total_input: 1,
+    total_cache_create: 0,
+    total_cache_read: 0,
+    total_output: 1,
+    total_tokens: 2,
+    model: 'fixture',
+    models: {},
+    est_cost_usd: cost,
+    unpriced_models: cost === null ? ['fixture'] : [],
+    approximations: [],
+    pricing_as_of: null,
+  };
+}
+
+async function gradingCostFixture(
+  usage: ReadonlyArray<{ cost: number | null; complete: boolean }>,
+): Promise<{
+  cfg: LoadedApplianceStateConfig;
+  jobId: string;
+}> {
+  const cfg = loaded();
+  const request = requestFor(cfg);
+  const job = await submitGradingJob({
+    loaded: cfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(cfg),
+  });
+  const sourcePath = '/run/quorum/grading-input/source-0/run-a';
+  const gradeDir = join(request.grades_root, 'cost-grade');
+  mkdirSync(gradeDir, { recursive: true });
+  const grade = GradeRecordSchema.parse({
+    schema_version: 1,
+    grade_id: basename(gradeDir),
+    source: {
+      key: sourcePath,
+      path: sourcePath,
+      run_id: 'run-a',
+      mode: 'legacy',
+    },
+    source_path: sourcePath,
+    created_at: '2026-09-15T00:00:00.000Z',
+    finished_at: '2026-09-15T00:00:01.000Z',
+    status: 'completed',
+    request_sha256: 'e'.repeat(64),
+    checks: usage.map((entry, index) => ({
+      check_id: `check-${index + 1}`,
+      status: 'errored',
+      result: null,
+      usage: {
+        value: entry.cost === null ? usageValue(null) : usageValue(entry.cost),
+        complete: entry.complete,
+      },
+      accounting_source: 'checker-reported',
+      artifacts: [],
+      error: 'cost fixture',
+      cleanup_complete: true,
+    })),
+    criteria: [],
+    summary: 'indeterminate',
+    error: null,
+  });
+  writeFileSync(
+    join(gradeDir, 'grade.json'),
+    `${JSON.stringify(grade, null, 2)}\n`,
+  );
+  updateJob(cfg, job.job_id, (current) => ({
+    ...current,
+    status: 'done',
+    result: { exit_code: 2, summary: 'grading completed' },
+    artifacts: { ...current.artifacts, grade_dirs: [gradeDir] },
+    grading_dispatch: {
+      requested_run_paths: [...request.run_paths],
+      container_run_paths: [sourcePath],
+      refused_run_paths: [],
+      grade_dirs: [gradeDir],
+    },
+  }));
+  return { cfg, jobId: job.job_id };
+}
+
+test('grading costs retain partial known estimates and report missing coverage', async () => {
+  const mixed = await gradingCostFixture([
+    { cost: 3, complete: false },
+    { cost: 2, complete: true },
+    { cost: null, complete: false },
+  ]);
+  expect(costsPayload(mixed.cfg, mixed.jobId, true)).toMatchObject({
+    aggregate: {
+      grading_cost_usd: 5,
+      priced: 2,
+      unpriced: 2,
+    },
+  });
+  const text = costsPayload(mixed.cfg, mixed.jobId, false);
+  expect(text).toContain('known spend $5.000000');
+  expect(text).toContain('missing cost coverage 2');
+  expect(text).toContain('checks      3');
+
+  const allPartial = await gradingCostFixture([
+    { cost: 3, complete: false },
+    { cost: 2, complete: false },
+  ]);
+  expect(costsPayload(allPartial.cfg, allPartial.jobId, true)).toMatchObject({
+    aggregate: {
+      grading_cost_usd: 5,
+      priced: 2,
+      unpriced: 2,
+    },
+  });
+  expect(costsPayload(allPartial.cfg, allPartial.jobId, false)).toContain(
+    'known spend $5.000000',
+  );
+});
 
 function mixedRequest(cfg: LoadedApplianceStateConfig): ApplianceGradeRequest {
   const request = requestFor(cfg);
@@ -759,6 +877,7 @@ test('runGradingJob persists ordinary container grade references for a determini
   let cleanupSawLifecycleLock = false;
   let cleanupSawAllLifecycleLocks = false;
   let failCleanup = false;
+  let failReconciliationValidation = false;
   let execCount = 0;
   const calls: { command: string; args: readonly string[] }[] = [];
   const runner: CommandRunner = {
@@ -785,7 +904,7 @@ test('runGradingJob persists ordinary container grade references for a determini
           status: 0,
           stdout: JSON.stringify([
             {
-              Id: args[2],
+              Id: failReconciliationValidation ? 'b'.repeat(64) : args[2],
               Image: 'sha256:image',
               Mounts: [
                 {
@@ -993,26 +1112,94 @@ test('runGradingJob persists ordinary container grade references for a determini
     calls.some(({ args }) => args.includes('quorum') && args.includes('grade')),
   ).toBe(true);
 
+  const rolledBack = await submitGradingJob({
+    loaded: workerCfg,
+    request,
+    requester: { agent: null },
+    runner: preflightRunner(workerCfg),
+  });
+  failReconciliationValidation = true;
+  const rollbackCallStart = calls.length;
+  await expect(
+    runGradingJob(workerCfg, rolledBack.job_id, runner),
+  ).rejects.toThrow(/identified a different container/);
+  const rollbackCalls = calls.slice(rollbackCallStart);
+  expect(readJob(workerCfg, rolledBack.job_id).status).toBe('failed');
+  expect(
+    existsSync(
+      join(workerCfg.config.root, 'grading-private', rolledBack.job_id),
+    ),
+  ).toBe(false);
+  expect(existsSync(join(workerCfg.paths.locks, 'run.lock'))).toBe(false);
+  expect(existsSync(join(workerCfg.paths.locks, 'sync.lock'))).toBe(false);
+  expect(
+    existsSync(
+      join(workerCfg.config.live_spend_lock ?? '', '.quarantine.json'),
+    ),
+  ).toBe(false);
+  expect(
+    rollbackCalls.filter(
+      ({ command, args }) =>
+        command === 'docker' && args[0] === 'rm' && args[1] === '-f',
+    ),
+  ).toEqual([{ command: 'docker', args: ['rm', '-f', containerId] }]);
+
   const retry = await submitGradingJob({
     loaded: workerCfg,
     request,
     requester: { agent: null },
     runner: preflightRunner(workerCfg),
   });
+  const retryCallStart = calls.length;
   failCleanup = true;
   await expect(runGradingJob(workerCfg, retry.job_id, runner)).rejects.toThrow(
-    'cleanup of captured grading container',
+    /rollback of captured grading container|exact-ID settlement failed/,
   );
+  const retryCalls = calls.slice(retryCallStart);
   const quarantined = readJob(workerCfg, retry.job_id);
   expect(quarantined.status).toBe('quarantined');
+  expect(quarantined.container).toBeNull();
+  expect(quarantined.grading_container_capture?.id).toBe(containerId);
+  expect(quarantined.grading_container_capture?.name).toBe(
+    workerCfg.config.container.name,
+  );
+  expect(quarantined.grading_container_capture?.rollback.status).toBe('failed');
+  expect(quarantined.grading_container_capture?.settlement.status).toBe(
+    'failed',
+  );
   expect(
     existsSync(join(workerCfg.config.root, 'grading-private', retry.job_id)),
   ).toBe(true);
+  expect(existsSync(join(workerCfg.paths.locks, 'run.lock'))).toBe(true);
+  expect(existsSync(join(workerCfg.paths.locks, 'sync.lock'))).toBe(true);
   expect(
     existsSync(
       join(workerCfg.config.live_spend_lock ?? '', '.quarantine.json'),
     ),
   ).toBe(true);
+  const removals = retryCalls.filter(
+    ({ command, args }) =>
+      command === 'docker' && args[0] === 'rm' && args[1] === '-f',
+  );
+  expect(removals).toHaveLength(2);
+  expect(removals.every(({ args }) => args[2] === containerId)).toBe(true);
+  expect(removals.some(({ args }) => args[2] === 'b'.repeat(64))).toBe(false);
+  expect(
+    retryCalls.some(
+      ({ command, args }) =>
+        command.endsWith('scripts/evals-container') && args.includes('exec'),
+    ),
+  ).toBe(false);
+
+  const otherNamespace = loaded();
+  const otherConfig: LoadedApplianceStateConfig = {
+    ...otherNamespace,
+    config: {
+      ...otherNamespace.config,
+      live_spend_lock: workerCfg.config.live_spend_lock,
+    },
+  };
+  expect(() => acquireMutationLease(otherConfig)).toThrow(/quarantined/i);
 });
 
 test('grading provenance uses the observed Gauntlet launcher identity and revision', () => {

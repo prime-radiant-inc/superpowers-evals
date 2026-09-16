@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   statSync,
   symlinkSync,
@@ -23,6 +24,8 @@ import {
 import {
   prepareConversationInput,
   prepareRetainedInput,
+  RETAINED_SOURCE_CONTEXT_PATH,
+  stageRetainedSourceProjection,
 } from '../src/grading/input.ts';
 import { allocateGrade } from '../src/grading/store.ts';
 import { writeAttemptManifest } from '../src/runner/manifest.ts';
@@ -61,6 +64,74 @@ test('legacy retained input copies output with relative paths and preserves unkn
         'utf8',
       ),
     ).toContain('Known defect identified');
+    assertInventory(fixture.runDir, before);
+    assertLogicalEvidence(input.root, input.files);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('legacy retained input emits sanitized historical checks as hash-bound evidence', () => {
+  const fixture = createGradingFixture();
+  try {
+    const verdictPath = join(fixture.runDir, 'verdict.json');
+    const verdict = JSON.parse(readFileSync(verdictPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    verdict['final'] = 'fail';
+    verdict['final_reason'] = 'prior assessor final reasoning';
+    verdict['gauntlet'] = {
+      status: 'fail',
+      summary: 'prior assessor summary',
+      reasoning: 'prior assessor reasoning',
+      run_id: 'prior-run',
+    };
+    verdict['checks'] = [
+      {
+        check: 'file-contains',
+        args: ['review.txt', 'Known defect'],
+        negated: false,
+        passed: false,
+        detail: 'review.txt did not contain Known defect',
+        phase: 'post',
+        score: 0.25,
+        metrics: { matches: 0 },
+        tags: ['retained'],
+        notes: 'deterministic observation',
+        prior_judgment: 'must not survive schema parsing',
+      },
+    ];
+    writeFileSync(verdictPath, `${JSON.stringify(verdict)}\n`);
+    const before = inventoryFiles(fixture.runDir);
+
+    const allocation = allocateGrade(fixture.gradesRoot, fixture.runDir);
+    const input = prepareRetainedInput(fixture.runDir, allocation);
+    const checksBytes = readFileSync(join(input.root, 'checks.json'), 'utf8');
+    const checks = JSON.parse(checksBytes) as typeof input.checks;
+
+    expect(checks).toEqual([
+      {
+        check: 'file-contains',
+        args: ['review.txt', 'Known defect'],
+        negated: false,
+        passed: false,
+        detail: 'review.txt did not contain Known defect',
+        phase: 'post',
+        score: 0.25,
+        metrics: { matches: 0 },
+        tags: ['retained'],
+        notes: 'deterministic observation',
+      },
+    ]);
+    expect(input.checks).toEqual(checks);
+    expect(input.files.map((file) => file.path)).toContain('checks.json');
+    expect(checksBytes).not.toContain('prior assessor');
+    expect(checksBytes).not.toContain('prior_judgment');
+    expect(
+      JSON.parse(readFileSync(join(input.root, 'availability.json'), 'utf8'))
+        .files,
+    ).toContainEqual({ path: 'checks.json', status: 'available' });
     assertInventory(fixture.runDir, before);
     assertLogicalEvidence(input.root, input.files);
   } finally {
@@ -198,6 +269,92 @@ test('terminal conversation sources stay unchanged while snapshots derive availa
   }
 });
 
+test('retained source projection gives terminal conversations the same evidence despite omitted links', () => {
+  const fixture = createGradingFixture();
+  try {
+    const runDir = join(fixture.root, 'projected-conversation');
+    const evidence = join(runDir, 'evidence');
+    const campaign = {
+      campaign_id: 'campaign-projected-conversation',
+      comparison_id: 'comparison-projected-conversation',
+      block_id: 'block-projected-conversation',
+      sample_id: 'sample-projected-conversation',
+      execution_attempt_id: 'attempt-projected-conversation',
+    };
+    mkdirSync(join(evidence, 'output'), { recursive: true });
+    mkdirSync(join(runDir, 'conversation-input'), { recursive: true });
+    mkdirSync(join(runDir, 'coding-agent-workdir', 'node_modules', '.bin'), {
+      recursive: true,
+    });
+    mkdirSync(join(runDir, 'home'), { recursive: true });
+    const dependencyLink = join(
+      runDir,
+      'coding-agent-workdir',
+      'node_modules',
+      '.bin',
+      'fixture-tool',
+    );
+    const homeLink = join(runDir, 'home', 'unrelated-cache');
+    symlinkSync('/missing-dependency', dependencyLink);
+    symlinkSync('/missing-home', homeLink);
+    const verdict = JSON.parse(
+      readFileSync(join(fixture.runDir, 'verdict.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    verdict['campaign'] = campaign;
+    writeFileSync(join(runDir, 'verdict.json'), `${JSON.stringify(verdict)}\n`);
+    writeFileSync(
+      join(evidence, 'conversation.json'),
+      JSON.stringify({
+        status: 'completed',
+        endpoint: 'delivery',
+        reason: 'done',
+        timestamp: '2026-09-14T00:00:00.000Z',
+        evidence: { path: 'output/answer.txt', quote: 'done' },
+      }),
+    );
+    writeFileSync(join(evidence, 'output', 'answer.txt'), 'done\n');
+    writeFileSync(join(evidence, 'checks.json'), '[]');
+    writeFileSync(
+      join(evidence, 'index.json'),
+      JSON.stringify({
+        files: ['conversation.json', 'checks.json', 'output/answer.txt'],
+      }),
+    );
+    writeFileSync(
+      join(runDir, 'conversation-input', 'rubric.md'),
+      readFileSync(fixture.rubricPath),
+    );
+    writeAttemptManifest(runDir, campaign);
+
+    const direct = prepareRetainedInput(
+      runDir,
+      allocateGrade(fixture.gradesRoot, runDir),
+    );
+    const stagedRoot = join(fixture.root, 'projected-conversation-stage');
+    const projection = stageRetainedSourceProjection(runDir, stagedRoot);
+    const stagedGrades = join(fixture.root, 'projected-conversation-grades');
+    mkdirSync(stagedGrades, { recursive: true });
+    const staged = prepareRetainedInput(
+      stagedRoot,
+      allocateGrade(stagedGrades, stagedRoot),
+      projection.context,
+    );
+
+    expect({ ...staged, root: direct.root }).toEqual(direct);
+    expect(staged.files).toEqual(direct.files);
+    expect(staged.sha256).toBe(direct.sha256);
+    expect(staged.files.map((file) => file.path)).toContain(
+      'availability.json',
+    );
+    expect(existsSync(join(stagedRoot, 'coding-agent-workdir'))).toBe(false);
+    expect(existsSync(join(stagedRoot, 'home'))).toBe(false);
+    expect(readlinkSync(dependencyLink)).toBe('/missing-dependency');
+    expect(readlinkSync(homeLink)).toBe('/missing-home');
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test('active legacy sources and external Git links are refused without importing evidence', () => {
   const fixture = createGradingFixture();
   try {
@@ -323,6 +480,129 @@ test('authenticated attempt manifests bind campaign identity and hashes before i
   }
 });
 
+test('retained source projection preserves admitted legacy evidence while omitting unrelated links', () => {
+  const fixture = createGradingFixture();
+  try {
+    const campaign = {
+      campaign_id: 'campaign-projection',
+      comparison_id: 'comparison-projection',
+      block_id: 'block-projection',
+      sample_id: 'sample-projection',
+      execution_attempt_id: 'attempt-projection',
+    };
+    const verdictPath = join(fixture.runDir, 'verdict.json');
+    const verdict = JSON.parse(readFileSync(verdictPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    verdict['campaign'] = campaign;
+    writeFileSync(verdictPath, `${JSON.stringify(verdict)}\n`);
+
+    const dependencyLink = join(
+      fixture.runDir,
+      'coding-agent-workdir',
+      'node_modules',
+      '.bin',
+      'fixture-tool',
+    );
+    mkdirSync(join(dependencyLink, '..'), { recursive: true });
+    symlinkSync('../../missing-fixture-tool', dependencyLink);
+    const homeLink = join(fixture.runDir, 'home', 'unrelated-cache');
+    mkdirSync(join(fixture.runDir, 'home', '.codex', 'sessions'), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(fixture.runDir, 'home', '.codex', 'sessions', 'rollout.jsonl'),
+      '{"type":"session_meta"}\n',
+    );
+    symlinkSync('/missing-unrelated-home', homeLink);
+    writeAttemptManifest(fixture.runDir, campaign);
+
+    const directRoot = join(fixture.root, 'direct-projection-grades');
+    const stagedRoot = join(fixture.root, 'staged-source');
+    const stagedGrades = join(fixture.root, 'staged-projection-grades');
+    const unboundGrades = join(fixture.root, 'unbound-projection-grades');
+    for (const root of [directRoot, stagedGrades, unboundGrades]) {
+      mkdirSync(root, { recursive: true });
+    }
+    const direct = prepareRetainedInput(
+      fixture.runDir,
+      allocateGrade(directRoot, fixture.runDir),
+    );
+    const projection = stageRetainedSourceProjection(
+      fixture.runDir,
+      stagedRoot,
+    );
+    const staged = prepareRetainedInput(
+      stagedRoot,
+      allocateGrade(stagedGrades, stagedRoot),
+      projection.context,
+    );
+
+    expect({ ...staged, root: direct.root }).toEqual(direct);
+    expect(staged.files).toEqual(direct.files);
+    expect(staged.sha256).toBe(direct.sha256);
+    expect(staged.files.map((file) => file.path)).toContain(
+      'raw-sessions/codex/rollout.jsonl',
+    );
+    expect(
+      existsSync(join(stagedRoot, 'coding-agent-workdir', 'node_modules')),
+    ).toBe(false);
+    expect(existsSync(join(stagedRoot, 'home', 'unrelated-cache'))).toBe(false);
+    expect(readlinkSync(dependencyLink)).toBe('../../missing-fixture-tool');
+    expect(readlinkSync(homeLink)).toBe('/missing-unrelated-home');
+
+    const unbound = prepareRetainedInput(
+      stagedRoot,
+      allocateGrade(unboundGrades, stagedRoot),
+    );
+    expect(unbound.provenance['authenticated']).toBe(false);
+    expect(staged.provenance['authenticated']).toBe(true);
+
+    const selectedPath = join(stagedRoot, 'coding-agent-workdir', 'review.txt');
+    const selectedBytes = readFileSync(selectedPath);
+    writeFileSync(selectedPath, 'tampered selected bytes\n');
+    expect(() =>
+      prepareRetainedInput(
+        stagedRoot,
+        allocateGrade(stagedGrades, stagedRoot),
+        projection.context,
+      ),
+    ).toThrow(/projection|inventory|checksum|mismatch/i);
+    writeFileSync(selectedPath, selectedBytes);
+
+    const contextPath = join(stagedRoot, RETAINED_SOURCE_CONTEXT_PATH);
+    writeFileSync(contextPath, `${readFileSync(contextPath, 'utf8')} `);
+    expect(() =>
+      prepareRetainedInput(
+        stagedRoot,
+        allocateGrade(stagedGrades, stagedRoot),
+        projection.context,
+      ),
+    ).toThrow(/context|hash|checksum|mismatch/i);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('retained source projection refuses a symlink in selected legacy evidence', () => {
+  const fixture = createGradingFixture();
+  try {
+    symlinkSync(
+      join(fixture.runDir, 'coding-agent-workdir', 'review.txt'),
+      join(fixture.runDir, 'coding-agent-workdir', 'selected-link.txt'),
+    );
+    expect(() =>
+      stageRetainedSourceProjection(
+        fixture.runDir,
+        join(fixture.root, 'selected-link-stage'),
+      ),
+    ).toThrow(/symlink|regular/i);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test('real exported legacy payloads use the BundleManifest format and retain only admitted evidence', () => {
   const fixture = createGradingFixture();
   try {
@@ -330,10 +610,20 @@ test('real exported legacy payloads use the BundleManifest format and retain onl
     const runId = 'fixture-exported-run';
     const source = join(results, 'fixture-label', runId);
     mkdirSync(join(source, 'coding-agent-workdir'), { recursive: true });
-    writeFileSync(
-      join(source, 'verdict.json'),
-      readFileSync(join(fixture.runDir, 'verdict.json')),
-    );
+    const verdict = JSON.parse(
+      readFileSync(join(fixture.runDir, 'verdict.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    verdict['checks'] = [
+      {
+        check: 'command-succeeds',
+        args: ['bun', 'test'],
+        negated: false,
+        passed: true,
+        detail: 'exit code 0',
+        phase: 'post',
+      },
+    ];
+    writeFileSync(join(source, 'verdict.json'), `${JSON.stringify(verdict)}\n`);
     writeFileSync(
       join(source, 'coding-agent-workdir', 'review.txt'),
       'Known defect identified\n',
@@ -356,18 +646,55 @@ test('real exported legacy payloads use the BundleManifest format and retain onl
     });
 
     const payload = join(bundle, 'runs', runId);
+    const payloadBefore = inventoryFiles(payload);
     const allocation = allocateGrade(fixture.gradesRoot, payload);
     const input = prepareRetainedInput(payload, allocation);
+    const stagedSource = join(fixture.root, 'exported-stage');
+    const projection = stageRetainedSourceProjection(payload, stagedSource);
+    const stagedGrades = join(fixture.root, 'exported-stage-grades');
+    mkdirSync(stagedGrades, { recursive: true });
+    const stagedInput = prepareRetainedInput(
+      stagedSource,
+      allocateGrade(stagedGrades, stagedSource),
+      projection.context,
+    );
     expect(input.source.mode).toBe('legacy');
     expect(input.provenance['authentication']).toBe('export-manifest');
     expect(input.files.map((file) => file.path)).toContain(
       'raw-sessions/2026/rollout.jsonl',
     );
     expect(input.files.map((file) => file.path)).toContain('output/review.txt');
+    expect(input.files.map((file) => file.path)).toContain('checks.json');
+    expect(
+      JSON.parse(readFileSync(join(input.root, 'checks.json'), 'utf8')),
+    ).toEqual(verdict['checks']);
     expect(input.files.map((file) => file.path)).not.toContain('verdict.json');
     expect(
       input.files.some((file) => file.path.startsWith('gauntlet-agent/')),
     ).toBe(false);
+    expect({ ...stagedInput, root: input.root }).toEqual(input);
+    expect(stagedInput.files).toEqual(input.files);
+    expect(stagedInput.sha256).toBe(input.sha256);
+    expect(stagedInput.provenance).toEqual(input.provenance);
+    assertInventory(payload, payloadBefore);
+
+    const manifestPath = join(bundle, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      entries: Array<Record<string, unknown>>;
+    };
+    if (manifest.entries[0] !== undefined) {
+      manifest.entries[0]['scenario'] = 'inconsistent-scenario';
+    }
+    writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+    expect(() =>
+      prepareRetainedInput(payload, allocateGrade(fixture.gradesRoot, payload)),
+    ).toThrow(/identity mismatch/i);
+    expect(() =>
+      stageRetainedSourceProjection(
+        payload,
+        join(fixture.root, 'inconsistent-export-stage'),
+      ),
+    ).toThrow(/identity mismatch/i);
   } finally {
     fixture.cleanup();
   }

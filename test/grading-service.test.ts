@@ -63,6 +63,7 @@ function writeRecipe(
 
 function writeProviderGauntlet(
   fixture: ReturnType<typeof createGradingFixture>,
+  evidenceBasename = 'review.txt',
 ): string {
   const path = join(fixture.root, 'provider-gauntlet.mjs');
   writeFileSync(
@@ -81,7 +82,8 @@ if (command === 'assess-contract') {
 if (command !== 'assess') process.exit(2);
 const out = args[args.indexOf('--out') + 1];
 const rubricPath = args[0];
-if (out === undefined || rubricPath === undefined) process.exit(2);
+const evidenceIndexPath = args[args.indexOf('--evidence-index') + 1];
+if (out === undefined || rubricPath === undefined || evidenceIndexPath === undefined) process.exit(2);
 mkdirSync(out, { recursive: true });
 const runId = basename(out);
 if (process.env.ANTHROPIC_API_KEY === 'auth-error') {
@@ -91,7 +93,9 @@ if (process.env.ANTHROPIC_API_KEY === 'auth-error') {
   process.exit(1);
 }
 const criteria = [...readFileSync(rubricPath, 'utf8').matchAll(/^- (.+)$/gm)].map((match) => match[1]);
-const result = { schemaVersion: 5, runId, scenario: 'fixture-review', status: 'pass', summary: 'Assessed', reasoning: 'Retained evidence', criteria: criteria.map((criterion) => ({ criterion, verdict: 'pass', evidence: 'output/review.txt', observation: 'Observed retained output', basis: 'Compared against retained evidence', limitations: '', references: ['output/review.txt'] })), evidence: { screenshots: [], log: 'assessment.log' }, duration_ms: 1 };
+const evidencePath = JSON.parse(readFileSync(evidenceIndexPath, 'utf8')).files.find((path) => path.endsWith(${JSON.stringify(evidenceBasename)}));
+if (evidencePath === undefined) process.exit(2);
+const result = { schemaVersion: 5, runId, scenario: 'fixture-review', status: 'pass', summary: 'Assessed', reasoning: 'Retained evidence', criteria: criteria.map((criterion) => ({ criterion, verdict: 'pass', evidence: evidencePath, observation: 'Observed retained output', basis: 'Compared against retained evidence', limitations: 'No additional limitations', references: [evidencePath] })), evidence: { screenshots: [], log: 'assessment.log' }, duration_ms: 1 };
 const bytes = JSON.stringify(result);
 writeFileSync(join(out, 'result.json'), bytes);
 writeFileSync(join(out, 'assessment-completion.json'), JSON.stringify({ schema_version: 1, run_id: runId, status: 'completed', reason: 'Accepted report', terminal_at: new Date().toISOString(), accepted_report_sha256: await import('node:crypto').then(({ createHash }) => createHash('sha256').update(bytes).digest('hex')) }));
@@ -114,6 +118,88 @@ function passChecker(): string {
     'process.stdout.write(JSON.stringify({ schema_version: 1, invocation_id: input.invocation_id, check_id: input.check_id, criteria }));',
   ].join('\n');
 }
+
+test('legacy historical checks are readable and citable by both checker adapters', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const verdictPath = join(fixture.runDir, 'verdict.json');
+    const verdict = JSON.parse(readFileSync(verdictPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    verdict['checks'] = [
+      {
+        check: 'file-contains',
+        args: ['review.txt', 'Known defect'],
+        negated: false,
+        passed: true,
+        detail: 'review.txt contains Known defect',
+        phase: 'post',
+      },
+    ];
+    writeFileSync(verdictPath, `${JSON.stringify(verdict)}\n`);
+    const executable = writeChecker(
+      fixture,
+      'historical-checks.mjs',
+      [
+        "import { join } from 'node:path';",
+        'const input = JSON.parse(await Bun.file(process.env.QUORUM_CHECK_INPUT).text());',
+        "const checks = JSON.parse(await Bun.file(join(input.evidence_root, 'checks.json')).text());",
+        "if (checks[0]?.detail !== 'review.txt contains Known defect') process.exit(3);",
+        'const criterion = input.criteria[0];',
+        "process.stdout.write(JSON.stringify({ schema_version: 1, invocation_id: input.invocation_id, check_id: input.check_id, criteria: [{ criterion_id: criterion.criterion_id, verdict: 'pass', observation: checks[0].detail, basis: 'Historical deterministic record', limitations: 'The retained record was not re-executed', evidence: [{ kind: 'input', path: 'checks.json', quote: checks[0].detail }] }] }));",
+      ].join('\n'),
+    );
+    const gauntlet = writeProviderGauntlet(fixture, 'checks.json');
+    const recipePath = join(fixture.root, 'historical-checks.yaml');
+    writeFileSync(
+      recipePath,
+      [
+        'schema_version: 1',
+        'name: historical-check-evidence',
+        `rubric: ${fixture.rubricPath}`,
+        'checks:',
+        '  - id: executable-checks',
+        `    checker: ${executable}`,
+        '    criteria: [criterion-001]',
+        '    timeout_seconds: 5',
+        '    config: {}',
+        '  - id: gauntlet-checks',
+        '    checker: gauntlet-assess',
+        '    criteria: [criterion-002]',
+        '    timeout_seconds: 30',
+        '    config: {}',
+        '',
+      ].join('\n'),
+    );
+
+    const [grade] = await gradeRetainedRuns({
+      runPaths: [fixture.runDir],
+      recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: gauntlet,
+      signal: new AbortController().signal,
+    });
+
+    expect(grade?.checks.map((check) => check.status)).toEqual([
+      'completed',
+      'completed',
+    ]);
+    expect(
+      grade?.checks.map((check) => check.result?.criteria[0]?.evidence[0]),
+    ).toEqual([
+      {
+        kind: 'input',
+        path: 'checks.json',
+        quote: 'review.txt contains Known defect',
+      },
+      { kind: 'input', path: 'checks.json' },
+    ]);
+  } finally {
+    fixture.cleanup();
+  }
+});
 
 function deterministicGradingScope(): GradingCredentialScope {
   return {
@@ -201,6 +287,185 @@ function directPreparedGrade(
     connections: { 'check-001': null },
   };
   return { prepared, mirror: directMirror(fixture, input) };
+}
+
+test('normalizes assigned criteria to original rubric order for executable checkers', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const checker = writeChecker(
+      fixture,
+      'criterion-order.mjs',
+      [
+        'const input = JSON.parse(await Bun.file(process.env.QUORUM_CHECK_INPUT).text());',
+        "await Bun.write('criteria-order.json', JSON.stringify(input.criteria.map((criterion) => criterion.criterion_id)));",
+        "const criteria = input.criteria.map((criterion) => ({ criterion_id: criterion.criterion_id, verdict: 'pass', observation: 'Observed retained output', basis: 'Compared against retained evidence', limitations: '', evidence: [{ kind: 'input', path: 'output/review.txt' }] }));",
+        'process.stdout.write(JSON.stringify({ schema_version: 1, invocation_id: input.invocation_id, check_id: input.check_id, criteria }));',
+      ].join('\n'),
+    );
+    const recipePath = writeRecipe(
+      fixture,
+      'criterion-order.yaml',
+      checker,
+      '  - id: check-001\n    checker: $CHECKER\n    criteria: [criterion-002, criterion-001]\n    timeout_seconds: 5\n    config: {}',
+    );
+    const [grade] = await gradeRetainedRuns({
+      runPaths: [fixture.runDir],
+      recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: 'gauntlet',
+      signal: new AbortController().signal,
+    });
+    expect(grade?.status).toBe('completed');
+    const order = JSON.parse(
+      readFileSync(
+        join(
+          fixture.gradesRoot,
+          grade?.grade_id ?? '',
+          'checks',
+          'check-001',
+          'artifacts',
+          'criteria-order.json',
+        ),
+        'utf8',
+      ),
+    ) as string[];
+    expect(order).toEqual(['criterion-001', 'criterion-002']);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('normalizes reversed full assignments for Gauntlet checkers', async () => {
+  const fixture = createGradingFixture();
+  try {
+    const gauntlet = writeProviderGauntlet(fixture);
+    const recipePath = writeRecipe(
+      fixture,
+      'gauntlet-criterion-order.yaml',
+      'gauntlet-assess',
+      '  - id: check-001\n    checker: $CHECKER\n    criteria: [criterion-002, criterion-001]\n    timeout_seconds: 30\n    config: {}',
+    );
+    const [grade] = await gradeRetainedRuns({
+      runPaths: [fixture.runDir],
+      recipePath,
+      gradesRoot: fixture.gradesRoot,
+      credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+      gauntletBin: gauntlet,
+      signal: new AbortController().signal,
+    });
+
+    expect(grade?.checks[0]?.status).toBe('completed');
+    expect(
+      grade?.checks[0]?.result?.criteria.map((row) => row.criterion_id),
+    ).toEqual(['criterion-001', 'criterion-002']);
+    expect(
+      grade?.checks[0]?.result?.criteria.map((row) => row.observation),
+    ).toEqual(['Observed retained output', 'Observed retained output']);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+for (const checkerKind of ['executable', 'gauntlet-assess'] as const) {
+  test(`normalizes reversed subset assignments for ${checkerKind} checkers`, async () => {
+    const fixture = createGradingFixture();
+    try {
+      writeFileSync(
+        fixture.rubricPath,
+        [
+          '---',
+          'id: fixture-review',
+          'title: Retained review fixture',
+          'status: ready',
+          'tags: fixture, retained',
+          '---',
+          '',
+          'Inspect the retained review output.',
+          '',
+          '## Acceptance Criteria',
+          '- The review identifies the known defect',
+          '- The review cites the inspected output',
+          '- The review explains the remediation',
+          '',
+        ].join('\n'),
+      );
+      const executable = writeChecker(
+        fixture,
+        `subset-${checkerKind}.mjs`,
+        [
+          'const input = JSON.parse(await Bun.file(process.env.QUORUM_CHECK_INPUT).text());',
+          "await Bun.write('criteria-order.json', JSON.stringify(input.criteria));",
+          "const criteria = input.criteria.map((criterion) => ({ criterion_id: criterion.criterion_id, verdict: 'pass', observation: 'Observed retained output', basis: 'Compared against retained evidence', limitations: '', evidence: [{ kind: 'input', path: 'output/review.txt' }] }));",
+          'process.stdout.write(JSON.stringify({ schema_version: 1, invocation_id: input.invocation_id, check_id: input.check_id, criteria }));',
+        ].join('\n'),
+      );
+      const gauntlet = writeProviderGauntlet(fixture);
+      const target =
+        checkerKind === 'gauntlet-assess' ? 'gauntlet-assess' : executable;
+      const recipePath = join(fixture.root, `subset-${checkerKind}.yaml`);
+      writeFileSync(
+        recipePath,
+        [
+          'schema_version: 1',
+          'name: subset-order',
+          `rubric: ${fixture.rubricPath}`,
+          'checks:',
+          '  - id: check-subset',
+          `    checker: ${target}`,
+          '    criteria: [criterion-003, criterion-001]',
+          `    timeout_seconds: ${checkerKind === 'gauntlet-assess' ? 30 : 5}`,
+          '    config: {}',
+          '  - id: check-remainder',
+          `    checker: ${executable}`,
+          '    criteria: [criterion-002]',
+          '    timeout_seconds: 5',
+          '    config: {}',
+          '',
+        ].join('\n'),
+      );
+      const [grade] = await gradeRetainedRuns({
+        runPaths: [fixture.runDir],
+        recipePath,
+        gradesRoot: fixture.gradesRoot,
+        credentialsPath: join(fixture.root, 'missing-credentials.yaml'),
+        gauntletBin: gauntlet,
+        signal: new AbortController().signal,
+      });
+
+      expect(grade?.checks[0]?.status).toBe('completed');
+      expect(
+        grade?.checks[0]?.result?.criteria.map((row) => row.criterion_id),
+      ).toEqual(['criterion-001', 'criterion-003']);
+      if (checkerKind === 'executable') {
+        const observed = JSON.parse(
+          readFileSync(
+            join(
+              fixture.gradesRoot,
+              grade?.grade_id ?? '',
+              'checks',
+              'check-subset',
+              'artifacts',
+              'criteria-order.json',
+            ),
+            'utf8',
+          ),
+        ) as Array<{ criterion_id: string; text: string }>;
+        expect(observed).toEqual([
+          {
+            criterion_id: 'criterion-001',
+            text: 'The review identifies the known defect',
+          },
+          {
+            criterion_id: 'criterion-003',
+            text: 'The review explains the remediation',
+          },
+        ]);
+      }
+    } finally {
+      fixture.cleanup();
+    }
+  });
 }
 
 function mutationCheckerSource(

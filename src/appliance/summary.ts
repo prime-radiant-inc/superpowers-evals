@@ -700,15 +700,16 @@ export function costsPayload(
       let known = 0;
       let priced = 0;
       let unpriced = 0;
+      let checks = 0;
       for (const grade of readout.grades) {
         for (const check of grade.checks) {
+          checks += 1;
           const estimate = check.usage.value?.est_cost_usd ?? null;
-          if (estimate === null || !check.usage.complete) {
-            unpriced += 1;
-          } else {
+          if (estimate !== null) {
             priced += 1;
             known += estimate;
           }
+          if (estimate === null || !check.usage.complete) unpriced += 1;
         }
       }
       const payload = {
@@ -730,7 +731,8 @@ export function costsPayload(
         `status      ${readout.status}`,
         `exit code   ${readout.result.exit_code ?? 'unknown'}`,
         `known spend ${priced > 0 ? `$${known.toFixed(6)}` : 'unknown'}`,
-        `checks      ${priced + unpriced}`,
+        `missing cost coverage ${unpriced}`,
+        `checks      ${checks}`,
       ].join('\n')}\n`;
     }
     throw artifactMissing('artifact', `${id} has no run or batch artifact`);

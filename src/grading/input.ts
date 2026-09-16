@@ -7,21 +7,32 @@ import {
   renameSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
+import { createDurableMarker } from '../campaign/journal.ts';
+import { jcsCanonicalize } from '../contracts/campaign/digest.ts';
 import {
   type ConversationRecord,
   ConversationRecordSchema,
   EvidenceIndexSchema,
 } from '../contracts/conversation.ts';
-import type { GradeAllocation } from '../contracts/grading.ts';
 import {
   type CheckRecord,
+  type EvidenceFile,
+  EvidenceFileSchema,
+  type GradeAllocation,
   type GradingInput,
   GradingInputSchema,
+  RelativePathSchema,
   SafeIdSchema,
+  Sha256Schema,
 } from '../contracts/grading.ts';
 import { CheckRecordSchema } from '../contracts/verdict.ts';
+import {
+  BundleEntrySchema,
+  BundleManifestSchema,
+} from '../export-runs/manifest.ts';
+import { AttemptManifestSchema } from '../runner/manifest.ts';
 import {
   type Availability,
   type AvailabilityEntry,
@@ -30,18 +41,84 @@ import {
   evidenceDigest,
   inventoryFiles,
   readAvailability,
+  readPinnedRegularFile,
   writeAvailability,
   writeDerivedIndex,
 } from './files.ts';
 import {
+  assertRetainedSourceIdentity,
   authenticateRetainedSource,
+  isAllowlistedRawSessionPath,
+  legacySelectionSourceFiles,
   prepareLegacyInputFromSource,
   readAuthenticatedSourceFile,
   readTerminalVerdict,
+  type SourceAuthentication,
+  type SourceFileIdentity,
   type SourceInfo,
+  selectLegacySource,
 } from './legacy-input.ts';
 import { parseRubric } from './rubric.ts';
 import { assertGradeAllocationDisjoint } from './store.ts';
+
+export const RETAINED_SOURCE_CONTEXT_PATH =
+  '.quorum-retained-source-context.json';
+
+export const RetainedSourceContextBindingSchema = z
+  .object({
+    path: z.literal(RETAINED_SOURCE_CONTEXT_PATH),
+    sha256: Sha256Schema,
+  })
+  .strict();
+export type RetainedSourceContextBinding = z.infer<
+  typeof RetainedSourceContextBindingSchema
+>;
+
+const StagedAuthenticationSchema = z.union([
+  z
+    .object({
+      kind: z.literal('attempt'),
+      manifest: AttemptManifestSchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('export'),
+      manifest: BundleManifestSchema,
+      entry: BundleEntrySchema,
+    })
+    .strict(),
+  z.null(),
+]);
+
+const StagedSelectionSchema = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('conversation') }).strict(),
+  z
+    .object({
+      mode: z.literal('legacy'),
+      omitted_credential_paths: z.array(RelativePathSchema).readonly(),
+    })
+    .strict(),
+]);
+
+const RetainedSourceContextSchema = z
+  .object({
+    schema_version: z.literal(1),
+    kind: z.literal('retained-source-projection'),
+    identity_root: z
+      .string()
+      .min(1)
+      .refine(
+        (path) =>
+          isAbsolute(path) && !path.includes('\0') && resolve(path) === path,
+        'identity root must be a normalized absolute path',
+      ),
+    authentication: StagedAuthenticationSchema,
+    authenticated_files: z.array(EvidenceFileSchema).readonly().nullable(),
+    projected_files: z.array(EvidenceFileSchema).readonly(),
+    selection: StagedSelectionSchema,
+  })
+  .strict();
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -71,6 +148,199 @@ function parseJsonBytes<T>(
 
 function sortedUnique(values: readonly string[]): string[] {
   return [...new Set(values)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function sortedFiles(files: readonly EvidenceFile[]): EvidenceFile[] {
+  return files
+    .map((file) => ({ ...file }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+function assertSortedUniqueFiles(
+  files: readonly EvidenceFile[],
+  label: string,
+): void {
+  const sorted = sortedFiles(files);
+  if (
+    new Set(files.map((file) => file.path)).size !== files.length ||
+    jcsCanonicalize(files) !== jcsCanonicalize(sorted)
+  ) {
+    throw new Error(`${label} must be sorted with unique paths`);
+  }
+}
+
+function fileIdentity(path: string, bytes: Buffer): SourceFileIdentity {
+  return {
+    path,
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+}
+
+function sameFileIdentity(
+  left: SourceFileIdentity,
+  right: SourceFileIdentity,
+): boolean {
+  return (
+    left.path === right.path &&
+    left.size === right.size &&
+    left.sha256 === right.sha256
+  );
+}
+
+function sourceFileIdentity(
+  source: SourceInfo,
+  path: string,
+): SourceFileIdentity {
+  return fileIdentity(path, readAuthenticatedSourceFile(source, path));
+}
+
+function authenticationFromContext(
+  context: z.infer<typeof RetainedSourceContextSchema>,
+): {
+  authentication: SourceAuthentication;
+  authenticatedFiles: ReadonlyMap<string, SourceFileIdentity> | null;
+} {
+  assertSortedUniqueFiles(context.projected_files, 'projected source files');
+  if (context.authentication === null) {
+    if (context.authenticated_files !== null) {
+      throw new Error(
+        'retained source context has authenticated files without authentication',
+      );
+    }
+    return { authentication: null, authenticatedFiles: null };
+  }
+  if (context.authenticated_files === null) {
+    throw new Error(
+      'retained source context is missing authenticated file identities',
+    );
+  }
+  assertSortedUniqueFiles(
+    context.authenticated_files,
+    'authenticated source files',
+  );
+
+  const authentication = context.authentication;
+  if (authentication.kind === 'attempt') {
+    const expected = sortedFiles(authentication.manifest.files);
+    if (
+      jcsCanonicalize(expected) !== jcsCanonicalize(context.authenticated_files)
+    ) {
+      throw new Error(
+        'retained source context does not match its attempt manifest',
+      );
+    }
+  } else {
+    const matchingEntry = authentication.manifest.entries.find(
+      (entry) => entry.run_id === authentication.entry.run_id,
+    );
+    if (
+      matchingEntry === undefined ||
+      jcsCanonicalize(matchingEntry) !== jcsCanonicalize(authentication.entry)
+    ) {
+      throw new Error(
+        'retained source context export entry is not in its bundle manifest',
+      );
+    }
+    const expected = authentication.entry.files;
+    if (
+      Object.keys(expected).length !== context.authenticated_files.length ||
+      context.authenticated_files.some(
+        (file) => expected[file.path] !== file.sha256,
+      )
+    ) {
+      throw new Error(
+        'retained source context does not match its export manifest',
+      );
+    }
+  }
+
+  const authenticatedFiles = new Map(
+    context.authenticated_files.map((file) => [file.path, { ...file }]),
+  );
+  for (const file of context.projected_files) {
+    const authenticated = authenticatedFiles.get(file.path);
+    if (authenticated !== undefined) {
+      if (!sameFileIdentity(authenticated, file)) {
+        throw new Error(
+          `retained source projection changed authenticated bytes for ${file.path}`,
+        );
+      }
+      continue;
+    }
+    if (
+      authentication.kind !== 'attempt' ||
+      !isAllowlistedRawSessionPath(file.path)
+    ) {
+      throw new Error(
+        `retained source projection includes unauthenticated path ${file.path}`,
+      );
+    }
+  }
+  return {
+    authentication,
+    authenticatedFiles,
+  };
+}
+
+/** Open a private retained-source projection only when its fixed marker is
+ * explicitly bound by the supervisor's expected SHA-256. A marker found in
+ * an ordinary retained source is ignored by the normal authentication path. */
+export function authenticateRetainedInputSource(
+  runPath: string,
+  expectedContext?: RetainedSourceContextBinding,
+): SourceInfo {
+  if (expectedContext === undefined) return authenticateRetainedSource(runPath);
+  const expected = RetainedSourceContextBindingSchema.parse(expectedContext);
+  const sourceRoot = resolve(runPath);
+  realDirectory(sourceRoot, 'retained source projection');
+  const bytes = readPinnedRegularFile(sourceRoot, expected.path);
+  const actualHash = createHash('sha256').update(bytes).digest('hex');
+  if (actualHash !== expected.sha256) {
+    throw new Error('retained source context hash mismatch');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8')) as unknown;
+  } catch (error: unknown) {
+    throw new Error(
+      `retained source context is not JSON: ${errorMessage(error)}`,
+    );
+  }
+  let context: z.infer<typeof RetainedSourceContextSchema>;
+  try {
+    context = RetainedSourceContextSchema.parse(parsed);
+  } catch (error: unknown) {
+    throw new Error(
+      `retained source context is invalid: ${errorMessage(error)}`,
+    );
+  }
+  const actualProjection = inventoryFiles(sourceRoot).filter(
+    (file) => file.path !== RETAINED_SOURCE_CONTEXT_PATH,
+  );
+  assertSortedUniqueFiles(context.projected_files, 'projected source files');
+  if (
+    jcsCanonicalize(actualProjection) !==
+    jcsCanonicalize(context.projected_files)
+  ) {
+    throw new Error('retained source projection inventory mismatch');
+  }
+  const authenticated = authenticationFromContext(context);
+  return {
+    sourceRoot,
+    identityRoot: context.identity_root,
+    authentication: authenticated.authentication,
+    authenticatedFiles: authenticated.authenticatedFiles,
+    stagedSelection:
+      context.selection.mode === 'conversation'
+        ? { mode: 'conversation' }
+        : {
+            mode: 'legacy',
+            omittedCredentialPaths: [
+              ...context.selection.omitted_credential_paths,
+            ],
+          },
+  };
 }
 
 function writeIndexReplacingInitial(
@@ -151,6 +421,7 @@ function conversationAvailability(
 
 type ConversationEvidence = {
   root: string;
+  sourceFiles: ReturnType<typeof inventoryFiles>;
   files: ReturnType<typeof inventoryFiles>;
   conversation: ConversationRecord | null;
   checks: CheckRecord[];
@@ -275,12 +546,120 @@ function readConversationEvidence(source: SourceInfo): ConversationEvidence {
   }
   return {
     root,
+    sourceFiles: all,
     files: logical,
     conversation,
     checks,
     completion,
     limitations,
     rubricSha256,
+  };
+}
+
+function hasConversationEvidence(source: SourceInfo): boolean {
+  const evidenceRoot = join(resolve(source.sourceRoot), 'evidence');
+  const evidenceStat = lstatSync(evidenceRoot, { throwIfNoEntry: false });
+  if (evidenceStat === undefined) return false;
+  if (evidenceStat.isSymbolicLink() || !evidenceStat.isDirectory()) {
+    throw new Error('retained evidence root must be a real directory');
+  }
+  return (
+    lstatSync(join(evidenceRoot, 'index.json'), { throwIfNoEntry: false }) !==
+    undefined
+  );
+}
+
+function pathContains(parent: string, candidate: string): boolean {
+  const delta = relative(parent, candidate);
+  return (
+    delta === '' ||
+    (delta !== '..' && !delta.startsWith(`..${sep}`) && !isAbsolute(delta))
+  );
+}
+
+export type RetainedSourceProjection = {
+  readonly sourceRoot: string;
+  readonly identityRoot: string;
+  readonly context: RetainedSourceContextBinding;
+};
+
+/** Copy only raw source bytes admitted by the common retained-input adapter.
+ * The marker preserves the already-verified original authentication and the
+ * omission facts needed to reproduce an identical logical snapshot. */
+export function stageRetainedSourceProjection(
+  runPath: string,
+  destinationRoot: string,
+): RetainedSourceProjection {
+  const source = authenticateRetainedSource(runPath);
+  const target = resolve(destinationRoot);
+  if (
+    pathContains(source.sourceRoot, target) ||
+    pathContains(target, source.sourceRoot)
+  ) {
+    throw new Error('retained source projection must be disjoint from source');
+  }
+  const verdict = readTerminalVerdict(source);
+  assertRetainedSourceIdentity(source, verdict);
+
+  const admitted = new Map<string, SourceFileIdentity>();
+  const addFile = (file: SourceFileIdentity): void => {
+    const prior = admitted.get(file.path);
+    if (prior !== undefined && !sameFileIdentity(prior, file)) {
+      throw new Error(`retained source changed while admitting ${file.path}`);
+    }
+    admitted.set(file.path, file);
+  };
+  addFile(sourceFileIdentity(source, 'verdict.json'));
+
+  let selection: z.infer<typeof StagedSelectionSchema>;
+  if (hasConversationEvidence(source)) {
+    const evidence = readConversationEvidence(source);
+    for (const file of evidence.sourceFiles) {
+      addFile(sourceFileIdentity(source, `evidence/${file.path}`));
+    }
+    if (evidence.rubricSha256 !== null) {
+      addFile(sourceFileIdentity(source, 'conversation-input/rubric.md'));
+    }
+    selection = { mode: 'conversation' };
+  } else {
+    const legacy = selectLegacySource(source);
+    for (const file of legacySelectionSourceFiles(source, legacy)) {
+      addFile(file);
+    }
+    selection = {
+      mode: 'legacy',
+      omitted_credential_paths: sortedUnique(legacy.omittedCredentialPaths),
+    };
+  }
+
+  const expected = sortedFiles([...admitted.values()]);
+  const projected = copyRegularFiles(
+    source.sourceRoot,
+    target,
+    expected.map((file) => file.path),
+    expected,
+  );
+  const context = RetainedSourceContextSchema.parse({
+    schema_version: 1,
+    kind: 'retained-source-projection',
+    identity_root: resolve(source.identityRoot),
+    authentication: source.authentication,
+    authenticated_files:
+      source.authenticatedFiles === null
+        ? null
+        : sortedFiles([...source.authenticatedFiles.values()]),
+    projected_files: projected,
+    selection,
+  });
+  const body = `${JSON.stringify(context, null, 2)}\n`;
+  createDurableMarker(join(target, RETAINED_SOURCE_CONTEXT_PATH), body);
+  return {
+    sourceRoot: target,
+    identityRoot: context.identity_root,
+    context: {
+      path: RETAINED_SOURCE_CONTEXT_PATH,
+      sha256: createHash('sha256').update(body).digest('hex'),
+    },
   };
 }
 
@@ -363,7 +742,7 @@ function conversationInput(
       'availability completion does not match the retained conversation record',
     );
   }
-  const sourcePath = resolve(source.sourceRoot);
+  const sourcePath = resolve(source.identityRoot);
   const runId = sourcePath.split('/').at(-1) ?? sourcePath;
   const sourceRef = {
     key: sourcePath,
@@ -393,7 +772,10 @@ export function prepareConversationInput(runDir: string): GradingInput {
     lstatSync(join(source.sourceRoot, 'verdict.json'), {
       throwIfNoEntry: false,
     }) !== undefined;
-  if (terminal) readTerminalVerdict(source);
+  if (terminal) {
+    const verdict = readTerminalVerdict(source);
+    assertRetainedSourceIdentity(source, verdict);
+  }
   let evidence = readConversationEvidence(source);
   evidence = maybeAddInitialAvailability(evidence, terminal);
   return conversationInput(source, evidence, evidence.root, evidence.files);
@@ -443,27 +825,22 @@ function prepareConversationSnapshot(
 export function prepareRetainedInput(
   runPath: string,
   allocation: GradeAllocation,
+  expectedContext?: RetainedSourceContextBinding,
 ): GradingInput {
   const safeAllocation = assertGradeAllocationDisjoint(runPath, allocation);
-  const source = authenticateRetainedSource(runPath);
+  const source = authenticateRetainedInputSource(runPath, expectedContext);
   const sourceAllocation = assertGradeAllocationDisjoint(
     source.sourceRoot,
     safeAllocation,
   );
   const verdict = readTerminalVerdict(source);
-  const evidenceRoot = join(resolve(source.sourceRoot), 'evidence');
-  const evidenceStat = lstatSync(evidenceRoot, { throwIfNoEntry: false });
-  if (evidenceStat !== undefined) {
-    if (evidenceStat.isSymbolicLink() || !evidenceStat.isDirectory()) {
-      throw new Error('retained evidence root must be a real directory');
+  assertRetainedSourceIdentity(source, verdict);
+  if (hasConversationEvidence(source)) {
+    if (source.stagedSelection?.mode === 'legacy') {
+      throw new Error('staged retained source mode changed during preparation');
     }
-    if (
-      lstatSync(join(evidenceRoot, 'index.json'), { throwIfNoEntry: false }) !==
-      undefined
-    ) {
-      const evidence = readConversationEvidence(source);
-      return prepareConversationSnapshot(source, evidence, sourceAllocation);
-    }
+    const evidence = readConversationEvidence(source);
+    return prepareConversationSnapshot(source, evidence, sourceAllocation);
   }
   return prepareLegacyInputFromSource(source, verdict, sourceAllocation);
 }

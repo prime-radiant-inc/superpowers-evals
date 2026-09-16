@@ -15,6 +15,7 @@ import {
   pinAbsoluteDir,
   pinChildDir,
 } from '../appliance/credential-scope.ts';
+import { createDurableMarker } from '../campaign/journal.ts';
 import { jcsCanonicalize } from '../contracts/campaign/digest.ts';
 import type { GradeAllocation } from '../contracts/grading.ts';
 import {
@@ -87,14 +88,25 @@ export type SourceAuthentication =
 
 export type SourceInfo = {
   sourceRoot: string;
+  identityRoot: string;
   authentication: SourceAuthentication;
   authenticatedFiles: ReadonlyMap<string, SourceFileIdentity> | null;
+  stagedSelection?:
+    | { mode: 'conversation' }
+    | { mode: 'legacy'; omittedCredentialPaths: readonly string[] };
 };
 
-type SelectedFile = {
+export type SelectedFile = {
   sourcePath: string;
   destinationPath: string;
   allowUncovered: boolean;
+};
+
+export type LegacySourceSelection = {
+  selected: readonly SelectedFile[];
+  omittedCredentialPaths: readonly string[];
+  outputCount: number;
+  trajectoryPresent: boolean;
 };
 
 function assertRunIdComponent(runId: string): void {
@@ -185,7 +197,12 @@ export function authenticateRetainedSource(runPath: string): SourceInfo {
         sourceRoot,
         parsed.manifest,
       );
-      return { sourceRoot, authentication: parsed, authenticatedFiles };
+      return {
+        sourceRoot,
+        identityRoot: sourceRoot,
+        authentication: parsed,
+        authenticatedFiles,
+      };
     }
     const entry =
       parsed.manifest.entries.length === 1 &&
@@ -200,6 +217,7 @@ export function authenticateRetainedSource(runPath: string): SourceInfo {
     const authenticatedFiles = verifyExportManifest(payload, entry);
     return {
       sourceRoot: payload,
+      identityRoot: payload,
       authentication: { kind: 'export', manifest: parsed.manifest, entry },
       authenticatedFiles,
     };
@@ -233,6 +251,7 @@ export function authenticateRetainedSource(runPath: string): SourceInfo {
       const authenticatedFiles = verifyExportManifest(sourceRoot, entry);
       return {
         sourceRoot,
+        identityRoot: sourceRoot,
         authentication: { kind: 'export', manifest, entry },
         authenticatedFiles,
       };
@@ -241,7 +260,12 @@ export function authenticateRetainedSource(runPath: string): SourceInfo {
     if (parent === current) break;
     current = parent;
   }
-  return { sourceRoot, authentication: null, authenticatedFiles: null };
+  return {
+    sourceRoot,
+    identityRoot: sourceRoot,
+    authentication: null,
+    authenticatedFiles: null,
+  };
 }
 
 function verifyHash(
@@ -669,7 +693,7 @@ function copySelected(
   return uncovered;
 }
 
-function isAllowlistedRawSessionPath(path: string): boolean {
+export function isAllowlistedRawSessionPath(path: string): boolean {
   return DIRECT_SESSION_ROOTS.some(([rootPath]) =>
     path.startsWith(`${rootPath}/`),
   );
@@ -765,33 +789,10 @@ function finishCompletion(verdict: FinalVerdict): GradingInput['completion'] {
   return conversation.status === 'completed' ? 'completed' : 'incomplete';
 }
 
-/** Import a terminal legacy run into a private grading snapshot. */
-export function prepareLegacyInput(
-  runPath: string,
-  allocation: GradeAllocation,
-): GradingInput {
-  const safeAllocation = assertGradeAllocationDisjoint(runPath, allocation);
-  const info = authenticateRetainedSource(runPath);
-  const verdict = readTerminalVerdict(info);
-  return prepareLegacyInputFromSource(info, verdict, safeAllocation);
-}
-
-export function prepareLegacyInputFromSource(
+export function assertRetainedSourceIdentity(
   info: SourceInfo,
   verdict: FinalVerdict,
-  allocation: GradeAllocation,
-): GradingInput {
-  const safeAllocation = assertGradeAllocationDisjoint(
-    info.sourceRoot,
-    allocation,
-  );
-  const runId =
-    info.authentication?.kind === 'export'
-      ? info.authentication.entry.run_id
-      : info.authentication?.kind === 'attempt'
-        ? info.authentication.manifest.run_id
-        : basename(info.sourceRoot);
-  const safeRunId = SafeIdSchema.safeParse(runId).success ? runId : null;
+): void {
   if (info.authentication?.kind === 'export') {
     const entry = info.authentication.entry;
     for (const [name, value] of [
@@ -817,7 +818,12 @@ export function prepareLegacyInputFromSource(
       throw new Error('authenticated attempt identity mismatch');
     }
   }
+}
 
+/** Apply the same selected-evidence traversal used by legacy normalization.
+ * Staging consumes this plan so omitted dependency trees and unrelated homes
+ * never enter its private source projection. */
+export function selectLegacySource(info: SourceInfo): LegacySourceSelection {
   const workdirPath = 'coding-agent-workdir';
   const workdir = join(info.sourceRoot, workdirPath);
   if (stat(workdir) !== undefined) {
@@ -828,7 +834,8 @@ export function prepareLegacyInputFromSource(
   const selected: SelectedFile[] = [];
   const omittedCredentialPaths: string[] = [];
   const trajectory = join(info.sourceRoot, 'trajectory.json');
-  if (stat(trajectory) !== undefined) {
+  const trajectoryPresent = stat(trajectory) !== undefined;
+  if (trajectoryPresent) {
     requireRegularFile(trajectory, 'trajectory.json');
     addSelected(selected, 'trajectory.json', 'trajectory.json');
   }
@@ -888,19 +895,84 @@ export function prepareLegacyInputFromSource(
         ? 1
         : 0,
   );
+  return {
+    selected,
+    omittedCredentialPaths,
+    outputCount,
+    trajectoryPresent,
+  };
+}
+
+export function legacySelectionSourceFiles(
+  info: SourceInfo,
+  selection: LegacySourceSelection,
+): SourceFileIdentity[] {
+  const uncovered = new Map<string, SourceFileIdentity>();
+  return selection.selected
+    .map((file) =>
+      sourceFileIdentity(
+        file.sourcePath,
+        readSelectedSourceFile(info, file, uncovered),
+      ),
+    )
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** Import a terminal legacy run into a private grading snapshot. */
+export function prepareLegacyInput(
+  runPath: string,
+  allocation: GradeAllocation,
+): GradingInput {
+  const safeAllocation = assertGradeAllocationDisjoint(runPath, allocation);
+  const info = authenticateRetainedSource(runPath);
+  const verdict = readTerminalVerdict(info);
+  return prepareLegacyInputFromSource(info, verdict, safeAllocation);
+}
+
+export function prepareLegacyInputFromSource(
+  info: SourceInfo,
+  verdict: FinalVerdict,
+  allocation: GradeAllocation,
+): GradingInput {
+  const safeAllocation = assertGradeAllocationDisjoint(
+    info.sourceRoot,
+    allocation,
+  );
+  const runId =
+    info.authentication?.kind === 'export'
+      ? info.authentication.entry.run_id
+      : info.authentication?.kind === 'attempt'
+        ? info.authentication.manifest.run_id
+        : basename(info.identityRoot);
+  const safeRunId = SafeIdSchema.safeParse(runId).success ? runId : null;
+  assertRetainedSourceIdentity(info, verdict);
+  const selection = selectLegacySource(info);
+  const selected = selection.selected;
+  const omittedCredentialPaths =
+    info.stagedSelection?.mode === 'legacy'
+      ? [...info.stagedSelection.omittedCredentialPaths]
+      : [...selection.omittedCredentialPaths];
+  if (info.stagedSelection?.mode === 'conversation') {
+    throw new Error('staged retained source mode changed during preparation');
+  }
+  const outputCount = selection.outputCount;
   const destinationRoot = join(
     resolve(safeAllocation.gradeDir),
     'input',
     'evidence',
   );
   const uncoveredHomeFiles = copySelected(info, selected, destinationRoot);
+  createDurableMarker(
+    join(destinationRoot, 'checks.json'),
+    `${JSON.stringify(verdict.checks, null, 2)}\n`,
+  );
 
   const completion = finishCompletion(verdict);
   const limitations: string[] = [];
   if (completion === 'unknown') {
     limitations.push('legacy source has no retained subject completion record');
   }
-  if (stat(trajectory) === undefined)
+  if (!selection.trajectoryPresent)
     limitations.push('trajectory.json is missing');
   if (outputCount === 0)
     limitations.push('coding-agent-workdir has no retained regular files');
@@ -930,7 +1002,8 @@ export function prepareLegacyInputFromSource(
 
   const availabilityFiles: AvailabilityEntry[] = [];
   selectedAvailability(selected, availabilityFiles);
-  if (stat(trajectory) === undefined) {
+  availabilityFiles.push(availableEntry('checks.json'));
+  if (!selection.trajectoryPresent) {
     availabilityFiles.push(
       missingEntry(
         'trajectory.json',
@@ -959,13 +1032,7 @@ export function prepareLegacyInputFromSource(
   availabilityFiles.push(
     omittedEntry(
       'verdict.json',
-      'recorded as source identity and historical checks, not checker evidence',
-    ),
-  );
-  availabilityFiles.push(
-    omittedEntry(
-      'checks.json',
-      'historical deterministic checks are carried in the grading request, not checker evidence',
+      'recorded as source identity and prior judgment, not checker evidence',
     ),
   );
   if (omittedCredentialPaths.length > 0) {
@@ -1015,7 +1082,7 @@ export function prepareLegacyInputFromSource(
   );
   assertLogicalEvidence(destinationRoot, files);
 
-  const sourcePath = resolve(info.sourceRoot);
+  const sourcePath = resolve(info.identityRoot);
   const source = {
     key: sourcePath,
     path: sourcePath,

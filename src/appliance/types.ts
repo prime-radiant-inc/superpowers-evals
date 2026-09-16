@@ -268,8 +268,22 @@ export const GradingEvidenceManifestSchema = z
             source_path: z.string().min(1),
             evidence_path: RelativePathSchema,
             sha256: Sha256Schema,
+            source_context_path: RelativePathSchema.optional(),
+            source_context_sha256: Sha256Schema.optional(),
           })
-          .strict(),
+          .strict()
+          .superRefine((entry, ctx) => {
+            if (
+              (entry.source_context_path === undefined) !==
+              (entry.source_context_sha256 === undefined)
+            ) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message:
+                  'grading source context path and digest must be provided together',
+              });
+            }
+          }),
       )
       .readonly(),
   })
@@ -445,6 +459,26 @@ export interface JobContainerEvidence {
   readonly grading_evidence_mount?: GradingEvidenceMount | null | undefined;
 }
 
+const GradingContainerCaptureSchema = z
+  .object({
+    name: z.string().min(1),
+    id: z.string().regex(/^[0-9a-f]{64}$/),
+    rollback: z
+      .object({ status: z.literal('failed'), error: z.string().min(1) })
+      .strict(),
+    settlement: z.discriminatedUnion('status', [
+      z.object({ status: z.literal('pending'), error: z.null() }).strict(),
+      z.object({ status: z.literal('removed'), error: z.null() }).strict(),
+      z
+        .object({ status: z.literal('failed'), error: z.string().min(1) })
+        .strict(),
+    ]),
+  })
+  .strict();
+export type GradingContainerCapture = z.infer<
+  typeof GradingContainerCaptureSchema
+>;
+
 // A signalable process group id: `kill -0/-INT -- -PGID` targets the whole
 // group, so 0 (caller's group), 1 (init), negatives, and non-integers are
 // never recordable. runRecordedContainerLifecycle repeats this exact check at
@@ -504,6 +538,11 @@ export const JobRecordSchema = z.object({
   refs: RefSnapshotSchema.nullable(),
   credential_bundle: JobCredentialBundleSchema.nullable(),
   container: JobContainerSchema.nullable(),
+  // A creation ID whose inspection never produced a verified lease. Kept
+  // separate from `container` so expected topology is never reported as
+  // observed evidence. Optional for records written before grading.
+  grading_container_capture:
+    GradingContainerCaptureSchema.nullable().optional(),
   process: JobProcessSchema.nullable(),
   artifacts: z.object({
     run_id: z.string().nullable(),

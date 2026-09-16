@@ -148,9 +148,21 @@ export async function gradeCommand(
   options: GradeCommandOptions,
 ): Promise<number> {
   const controller = new AbortController();
-  const interrupt = (): void => controller.abort();
-  process.once('SIGINT', interrupt);
-  process.once('SIGTERM', interrupt);
+  let receivedSignal: 'SIGINT' | 'SIGTERM' | null = null;
+  const interrupt = (signal: 'SIGINT' | 'SIGTERM'): void => {
+    receivedSignal ??= signal;
+    controller.abort();
+  };
+  const onInterrupt = (): void => interrupt('SIGINT');
+  const onTerminate = (): void => interrupt('SIGTERM');
+  const signalExitCode = (): 130 | 143 | null =>
+    receivedSignal === 'SIGINT'
+      ? 130
+      : receivedSignal === 'SIGTERM'
+        ? 143
+        : null;
+  process.once('SIGINT', onInterrupt);
+  process.once('SIGTERM', onTerminate);
   try {
     const container = gradingContainerOptions();
     if (
@@ -183,13 +195,13 @@ export async function gradeCommand(
         renderGrade(join(options.gradesRoot, grade.grade_id), grade),
       );
     }
-    return gradingExitCode(grades);
+    return signalExitCode() ?? gradingExitCode(grades);
   } catch (error: unknown) {
     process.stderr.write(`error: ${errorMessage(error)}\n`);
-    return 2;
+    return signalExitCode() ?? 2;
   } finally {
-    process.off('SIGINT', interrupt);
-    process.off('SIGTERM', interrupt);
+    process.off('SIGINT', onInterrupt);
+    process.off('SIGTERM', onTerminate);
   }
 }
 

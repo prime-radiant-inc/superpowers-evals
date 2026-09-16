@@ -172,11 +172,15 @@ fences the shared lease. New work remains refused even after the original
 worker dies or its heartbeat becomes stale. There is no automatic clearing or
 resume operation.
 
-Use the recorded job/container identity for status and termination. Explicit
-repair requires confirming that the captured container has stopped before a
-maintainer repairs the affected lock state. Keep the failed job and evidence;
-never treat an uncertain cleanup as permission to launch another job. Ordinary
-unquarantined crash-reclamation behavior is unchanged.
+Use the recorded job/container identity for status and termination. When
+reconciliation captured a creation ID but could not verify its image or mount
+topology, `job.container` remains empty and
+`job.grading_container_capture.id` is the exact cleanup target; its rollback
+and settlement fields record which removal attempts failed. Explicit repair
+requires confirming that captured ID has stopped before a maintainer repairs
+the affected lock state. Keep the failed job and evidence; never treat an
+uncertain cleanup as permission to launch another job. Ordinary unquarantined
+crash-reclamation behavior is unchanged.
 
 ### Qualification status
 

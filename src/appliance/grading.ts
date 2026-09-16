@@ -24,11 +24,13 @@ import {
   assertLogicalEvidence,
   copyRegularFiles,
   evidenceDigest,
-  inventoryFiles,
   writeDerivedIndex,
 } from '../grading/files.ts';
-import { prepareRetainedInput } from '../grading/input.ts';
-import { authenticateRetainedSource } from '../grading/legacy-input.ts';
+import {
+  prepareRetainedInput,
+  type RetainedSourceContextBinding,
+  stageRetainedSourceProjection,
+} from '../grading/input.ts';
 import { gradingExitCode, loadRecipeBytes } from '../grading/recipe.ts';
 import { publishGradingRefusal } from '../grading/service.ts';
 import { allocateGrade, assertGradeOutputDisjoint } from '../grading/store.ts';
@@ -36,7 +38,9 @@ import { removeTree } from '../remove-tree.ts';
 import { loadCredentialConfig } from './config.ts';
 import {
   buildContainer,
+  type CapturedGradingContainerIdentity,
   type GradingContainerLease,
+  GradingContainerReconciliationError,
   leaseToJobContainerEvidence,
   reconcileGradingContainer,
   requireDockerExecEnvFile,
@@ -187,6 +191,7 @@ type PreparedSource = {
   readonly originalPath: string;
   readonly containerPath: string;
   readonly input: GradingInput;
+  readonly sourceContext: RetainedSourceContextBinding;
 };
 
 type RefusedSource = {
@@ -248,47 +253,18 @@ function errorText(error: unknown): string {
 
 function removeCapturedGradingContainer(
   runner: CommandRunner,
-  lease: GradingContainerLease,
+  identity: Pick<CapturedGradingContainerIdentity, 'id'>,
 ): void {
-  // The worker owns this exact captured lease. Removing by the configured
-  // name could target a replacement container after a race; the immutable
-  // full ID is the only termination target accepted here.
-  const result = runner.run('docker', ['rm', '-f', lease.id]);
+  // The worker owns this exact captured creation identity. Removing by the
+  // configured name could target a replacement container after a race; the
+  // immutable full ID is the only termination target accepted here.
+  const result = runner.run('docker', ['rm', '-f', identity.id]);
   if (result.status !== 0) {
     throw new ApplianceError(
       'container_recreate_required',
       'grading-cleanup',
-      `cleanup of captured grading container ${lease.id} failed with exit ${result.status ?? 'null'}`,
+      `cleanup of captured grading container ${identity.id} failed with exit ${result.status ?? 'null'}`,
     );
-  }
-}
-
-function authenticatedCopyMatches(
-  sourceRoot: string,
-  copied: readonly { path: string; size: number; sha256: string }[],
-  authenticated: ReadonlyMap<
-    string,
-    { path: string; size: number; sha256: string }
-  > | null,
-): void {
-  if (authenticated === null) return;
-  const copiedByPath = new Map(copied.map((file) => [file.path, file]));
-  if ([...authenticated.keys()].some((path) => !copiedByPath.has(path))) {
-    throw new Error(
-      `authenticated retained source changed while staging: ${sourceRoot}`,
-    );
-  }
-  for (const [path, expected] of authenticated) {
-    const actual = copiedByPath.get(path);
-    if (
-      actual === undefined ||
-      actual.size !== expected.size ||
-      actual.sha256 !== expected.sha256
-    ) {
-      throw new Error(
-        `authenticated retained source changed while staging: ${path}`,
-      );
-    }
   }
 }
 
@@ -325,10 +301,8 @@ function stageRetainedSources(args: {
   for (const [index, originalRaw] of args.request.run_paths.entries()) {
     const originalPath = resolve(originalRaw);
     try {
-      const authenticated = authenticateRetainedSource(originalPath);
-      const sourceRoot = resolve(authenticated.sourceRoot);
       const sourceName = safePathComponent(
-        basename(sourceRoot),
+        basename(originalPath),
         'retained source name',
       );
       const sourceStage = join(inputHostRoot, `source-${index}`, sourceName);
@@ -338,20 +312,16 @@ function stageRetainedSources(args: {
         dirnameFor(sourceStage),
         'retained source staging root',
       );
-      const inventory = inventoryFiles(sourceRoot);
-      const copied = copyRegularFiles(
-        sourceRoot,
+      const projection = stageRetainedSourceProjection(
+        originalPath,
         sourceStage,
-        inventory.map((file) => file.path),
-        inventory,
-      );
-      authenticatedCopyMatches(
-        sourceRoot,
-        copied,
-        authenticated.authenticatedFiles,
       );
       const snapshot = allocateGrade(snapshotRoot, sourceStage);
-      const input = prepareRetainedInput(sourceStage, snapshot);
+      const input = prepareRetainedInput(
+        sourceStage,
+        snapshot,
+        projection.context,
+      );
       const evidencePath = join(evidenceHostRoot, `source-${index}`);
       ensurePrivateDirectory(
         args.loaded,
@@ -376,6 +346,7 @@ function stageRetainedSources(args: {
         originalPath,
         containerPath: `/run/quorum/grading-input/source-${index}/${sourceName}`,
         input,
+        sourceContext: projection.context,
       });
     } catch (error: unknown) {
       const message = errorText(error);
@@ -410,6 +381,8 @@ function stageRetainedSources(args: {
             source_path: source.containerPath,
             evidence_path: `source-${args.request.run_paths.indexOf(source.originalPath)}`,
             sha256: source.input.sha256,
+            source_context_path: source.sourceContext.path,
+            source_context_sha256: source.sourceContext.sha256,
           })),
         },
         null,
@@ -821,17 +794,56 @@ export async function runGradingJob(
   const commandRunner = runner;
   let privateRoot: string | null = null;
   let capturedLease: GradingContainerLease | null = null;
+  let capturedIdentity: CapturedGradingContainerIdentity | null = null;
+  let reconciliationFailure: GradingContainerReconciliationError | null = null;
   let capturedRunner: CommandRunner | null = null;
   let workerError: ApplianceError | null = null;
   const cleanupGradingResources = (host: LiveSpendLock): void => {
     let cleanupFailure: unknown = null;
     let terminationUnresolved = false;
-    if (capturedLease !== null && capturedRunner !== null) {
+    const cleanupIdentity = capturedLease ?? capturedIdentity;
+    if (cleanupIdentity !== null && capturedRunner !== null) {
       try {
-        removeCapturedGradingContainer(capturedRunner, capturedLease);
+        removeCapturedGradingContainer(capturedRunner, cleanupIdentity);
+        if (reconciliationFailure !== null) {
+          updateJob(loaded, jobId, (current) => ({
+            ...current,
+            grading_container_capture:
+              current.grading_container_capture == null
+                ? null
+                : {
+                    ...current.grading_container_capture,
+                    settlement: { status: 'removed', error: null },
+                  },
+          }));
+        }
       } catch (error: unknown) {
-        cleanupFailure = error;
+        cleanupFailure =
+          reconciliationFailure === null
+            ? error
+            : new ApplianceError(
+                'container_recreate_required',
+                'grading-cleanup',
+                `${reconciliationFailure.message}; exact-ID settlement failed: ${errorText(error)}`,
+              );
         terminationUnresolved = true;
+        if (reconciliationFailure !== null) {
+          try {
+            updateJob(loaded, jobId, (current) => ({
+              ...current,
+              grading_container_capture:
+                current.grading_container_capture == null
+                  ? null
+                  : {
+                      ...current.grading_container_capture,
+                      settlement: {
+                        status: 'failed',
+                        error: errorText(error),
+                      },
+                    },
+            }));
+          } catch {}
+        }
       }
     }
     // Preserve the private tree when exact container removal is unresolved:
@@ -853,7 +865,7 @@ export async function runGradingJob(
     if (terminationUnresolved) {
       try {
         host.quarantine(
-          `grading container ${capturedLease?.id ?? '(captured identity unavailable)'} termination was not confirmed`,
+          `grading container ${cleanupIdentity?.id ?? '(captured identity unavailable)'} termination was not confirmed`,
         );
       } catch (error: unknown) {
         cleanupFailure = new ApplianceError(
@@ -1032,14 +1044,36 @@ export async function runGradingJob(
           `QUORUM_GRADING_SCOPE_B64=${scopeBytes}\n`,
         );
 
-        const lease = reconcileGradingContainer(
-          loaded,
-          gradingRunner,
-          request.scope,
-          partition.mounts,
-          gradingCredentialRoot,
-          partition.evidenceMount,
-        );
+        let lease: GradingContainerLease;
+        try {
+          lease = reconcileGradingContainer(
+            loaded,
+            gradingRunner,
+            request.scope,
+            partition.mounts,
+            gradingCredentialRoot,
+            partition.evidenceMount,
+          );
+        } catch (error: unknown) {
+          if (error instanceof GradingContainerReconciliationError) {
+            capturedIdentity = error.capturedIdentity;
+            reconciliationFailure = error;
+            updateJob(loaded, jobId, (current) => ({
+              ...current,
+              credential_bundle: credentialBundle,
+              grading_container_capture: {
+                name: error.capturedIdentity.name,
+                id: error.capturedIdentity.id,
+                rollback: {
+                  status: 'failed',
+                  error: error.rollbackError,
+                },
+                settlement: { status: 'pending', error: null },
+              },
+            }));
+          }
+          throw error;
+        }
         capturedLease = lease;
         const containerEvidence = {
           ...leaseToJobContainerEvidence(lease),

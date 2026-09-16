@@ -236,6 +236,7 @@ export function createJob(
     refs: null,
     credential_bundle: null,
     container: null,
+    grading_container_capture: null,
     process: null,
     artifacts: {
       run_id: request.runId ?? null,

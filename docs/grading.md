@@ -211,7 +211,9 @@ provider credentials.
 | --- | --- |
 | 0 | Every check completed and every criterion passed |
 | 1 | Completed assessment includes a failing criterion, with no incomplete or uncertain result |
-| 2 | Refusal, incomplete assessment, uncertainty, execution error, timeout or cancellation |
+| 2 | Refusal, incomplete assessment, uncertainty, execution error or timeout |
+| 130 | SIGINT cancellation, after checker settlement and terminal grade publication |
+| 143 | SIGTERM cancellation, after checker settlement and terminal grade publication |
 
 Exit 2 takes precedence over a semantic failure elsewhere in the request.
 An unsuccessful check gets parent-generated `not_assessed` rows for its assigned

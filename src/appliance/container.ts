@@ -1500,6 +1500,34 @@ function gradingReconcileFault(error: unknown): ApplianceError {
   );
 }
 
+export interface CapturedGradingContainerIdentity {
+  readonly name: string;
+  readonly id: string;
+}
+
+/** Reconciliation captured an immutable grading-container identity, but its
+ * rollback could not confirm termination. This is deliberately not a lease:
+ * inspection did not verify the image or mount topology. */
+export class GradingContainerReconciliationError extends ApplianceError {
+  readonly capturedIdentity: CapturedGradingContainerIdentity;
+  readonly rollbackError: string;
+
+  constructor(
+    original: ApplianceError,
+    capturedIdentity: CapturedGradingContainerIdentity,
+    rollbackError: string,
+  ) {
+    super(
+      original.code,
+      original.step,
+      `${original.message}; rollback of captured grading container ${capturedIdentity.id} also failed: ${rollbackError}`,
+    );
+    this.name = 'GradingContainerReconciliationError';
+    this.capturedIdentity = capturedIdentity;
+    this.rollbackError = rollbackError;
+  }
+}
+
 /**
  * Bring up a grading-only container and bind its lease to the immutable ID
  * returned by the wrapper.  The caller supplies the frozen scope and the
@@ -1550,6 +1578,7 @@ export function reconcileGradingContainer(
     );
   }
   let capturedId: string | null = null;
+  let capturedIdentity: CapturedGradingContainerIdentity | null = null;
   try {
     if (inspectContainerState(loaded, runner) !== 'missing') {
       downContainer(loaded, runner);
@@ -1577,6 +1606,10 @@ export function reconcileGradingContainer(
       );
     }
     capturedId = stdoutId;
+    capturedIdentity = {
+      name: loaded.config.container.name,
+      id: capturedId,
+    };
     const imageId = inspectCapturedGradingContainer(
       loaded,
       runner,
@@ -1586,8 +1619,8 @@ export function reconcileGradingContainer(
       checkedEvidence,
     );
     return {
-      name: loaded.config.container.name,
-      id: capturedId,
+      name: capturedIdentity.name,
+      id: capturedIdentity.id,
       imageId,
       mountSignature: gradingMountSignature(
         loaded,
@@ -1603,21 +1636,26 @@ export function reconcileGradingContainer(
     };
   } catch (error) {
     const original = gradingReconcileFault(error);
-    if (capturedId !== null) {
+    if (capturedIdentity !== null) {
       try {
-        const cleanup = runner.run('docker', ['rm', '-f', capturedId]);
+        const cleanup = runner.run('docker', ['rm', '-f', capturedIdentity.id]);
         if (cleanup.status !== 0) {
-          throw new ApplianceError(
-            original.code,
-            original.step,
-            `${original.message}; rollback of captured grading container ${capturedId} also failed`,
+          throw new GradingContainerReconciliationError(
+            original,
+            capturedIdentity,
+            commandSummary(cleanup),
           );
         }
       } catch (cleanupError) {
-        throw new ApplianceError(
-          original.code,
-          original.step,
-          `${original.message}; rollback of captured grading container ${capturedId} also failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+        if (cleanupError instanceof GradingContainerReconciliationError) {
+          throw cleanupError;
+        }
+        throw new GradingContainerReconciliationError(
+          original,
+          capturedIdentity,
+          cleanupError instanceof Error
+            ? cleanupError.message
+            : String(cleanupError),
         );
       }
     }
