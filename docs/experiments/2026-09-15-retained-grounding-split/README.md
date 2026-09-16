@@ -94,5 +94,9 @@ qualification requires new independently frozen unseen cases.
 
 ## Results
 
-No live results yet. Preparation and merge validation records are linked from
-`setup.json` when the setup is frozen.
+No live results yet. The [frozen setup record](setup.json) records passing merged checks and
+local/native input parity for all eight cases. The private appliance helper is
+installed and its doctor passed. `launch-manifest.json` in the private experiment
+record contains the six exact command arrays, source paths and receipt locations.
+Image preparation occurs through that helper at launch; no model-account
+readiness or semantic success is claimed by offline preparation.

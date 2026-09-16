@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "status": "offline-ready; appliance staging in progress",
+  "status": "prepared-not-run",
   "runtime": {
     "gauntlet": "ec0c2988bc9dd2953d508807448a78ec650c9478",
     "quorum": "c8c0ca1fa8de688a2f44f1eb957cc85ef4eb54a2",
@@ -66,5 +66,44 @@
       "normalized_sha256": "5002ca0cff59027aae4b339a8f638a00334d1a5e6e1dedd8d884f5b85c9e4e86",
       "completion": "unknown"
     }
+  ],
+  "appliance_staged": true,
+  "installed_helper_doctor_ok": true,
+  "local_native_digest_parity": true,
+  "verification": {
+    "quorum_runtime": "c8c0ca1fa8de688a2f44f1eb957cc85ef4eb54a2",
+    "quorum_core": {
+      "passed": 4168,
+      "skipped": 14,
+      "failed": 0,
+      "assertions": 24545
+    },
+    "dashboard": {
+      "passed": 144,
+      "failed": 0,
+      "assertions": 393
+    },
+    "gauntlet": {
+      "passed": 1604,
+      "skipped": 2,
+      "failed": 0,
+      "assertions": 4474
+    },
+    "typecheck_and_builds": "passed",
+    "scenario_validation": "passed",
+    "merge_review": "approved, no findings",
+    "native_preparation": "8cases; botharms sameevidence; sources unchanged"
+  },
+  "private_records": [
+    "preparation-receipt.json",
+    "offline-validation.json",
+    "native-validation.json",
+    "appliance-doctor.json",
+    "launch-manifest.json"
+  ],
+  "limits": [
+    "No provider calls made; provider account readiness is untested.",
+    "Image preparation occurs through the installed helper at launch.",
+    "All eight cases are observed regressions; no unseen accuracy claim."
   ]
 }
