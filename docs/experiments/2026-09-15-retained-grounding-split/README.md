@@ -1,8 +1,10 @@
 # Retained grounding split experiment — 2026-09-15
 
-**Status: live experiment launched.** See [the run record](results.md) for current
-job identities, outcomes and accounting. The protocol and setup files remain
-the original frozen preparation records.
+**Status: completed; split failed the regression screen.** All 48 grades and
+72 checks completed unattended. Grounding false passes were whole **9/12** and
+split **5/12**; split still missed **5/6 original full-review negatives**.
+See [the results](results.md) and [machine-readable readout](results.json).
+The protocol and setup files remain the original frozen preparation records.
 
 ## Question and design
 
@@ -96,9 +98,12 @@ qualification requires new independently frozen unseen cases.
 
 ## Results
 
-No live results yet. The [frozen setup record](setup.json) records passing merged checks and
-local/native input parity for all eight cases. The private appliance helper is
-installed and its doctor passed. `launch-manifest.json` in the private experiment
-record contains the six exact command arrays, source paths and receipt locations.
-Image preparation occurs through that helper at launch; no model-account
-readiness or semantic success is claimed by offline preparation.
+The [results](results.md) preserve all six job identities, criterion outcomes,
+reason-audit findings, costs and limitations. Estimated total cost was
+**$6.3714226**, with complete usage coverage. All positive controls were
+preserved, while explanations and citations still showed scoring defects.
+
+The [frozen setup record](setup.json) preserves merged checks and local/native
+input parity. Private launch commands, complete archives and criterion-level
+audits remain with the experiment records. Final verification found all source
+and retained grade files unchanged; cleanup and image-tag restoration completed.

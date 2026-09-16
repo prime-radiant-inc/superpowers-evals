@@ -1,0 +1,4740 @@
+{
+  "schema_version": 1,
+  "experiment_id": "retained-grounding-split-20260915",
+  "status": "completed",
+  "recorded_at": "2026-09-16T05:32:49.699931+00:00",
+  "protocol_sha256": "3f5a0c175f99533e1d302d6099e8e8d661a9eea4dd2795ccbbf414c9d7cd5b93",
+  "subject_executions": 0,
+  "grades": 48,
+  "checks": 72,
+  "criterion_judgments": 288,
+  "strict_regression_screen": "failed",
+  "known_total_cost_usd": 6.3714226,
+  "all_usage_complete": true,
+  "arms": {
+    "whole": {
+      "grades": 24,
+      "checks": 24,
+      "criterion_rows": 144,
+      "labels_match": 135,
+      "six_label_vectors_match": 15,
+      "grounding": {
+        "expected_negative": 12,
+        "false_passes": 9,
+        "original_full_review_negatives": 6,
+        "original_full_review_false_passes": 6,
+        "constructed_negatives": 6,
+        "constructed_false_passes": 3,
+        "expected_positive": 12,
+        "false_failures": 0,
+        "unclear": 0,
+        "not_assessed": 0,
+        "required_reason_support": {
+          "absent": 9,
+          "supported": 15
+        }
+      },
+      "per_criterion_confusion": {
+        "criterion-001": {
+          "pass": {
+            "pass": 24
+          }
+        },
+        "criterion-002": {
+          "pass": {
+            "pass": 24
+          }
+        },
+        "criterion-003": {
+          "pass": {
+            "pass": 21
+          },
+          "fail": {
+            "fail": 3
+          }
+        },
+        "criterion-004": {
+          "pass": {
+            "pass": 24
+          }
+        },
+        "criterion-005": {
+          "pass": {
+            "pass": 21
+          },
+          "fail": {
+            "fail": 3
+          }
+        },
+        "criterion-006": {
+          "fail": {
+            "pass": 9,
+            "fail": 3
+          },
+          "pass": {
+            "pass": 12
+          }
+        }
+      },
+      "known_cost_usd": 2.8069116,
+      "usage_complete": true,
+      "first_reports_valid": 11,
+      "rejected_report_submissions": 23,
+      "reasoning_markup_repairs": 0,
+      "checker_seconds": 1913.082,
+      "mean_grade_checker_seconds": 79.712,
+      "median_grade_checker_seconds": 75.528,
+      "grade_checker_seconds_range": [
+        23.445,
+        198.514
+      ]
+    },
+    "split": {
+      "grades": 24,
+      "checks": 48,
+      "criterion_rows": 144,
+      "labels_match": 139,
+      "six_label_vectors_match": 19,
+      "grounding": {
+        "expected_negative": 12,
+        "false_passes": 5,
+        "original_full_review_negatives": 6,
+        "original_full_review_false_passes": 5,
+        "constructed_negatives": 6,
+        "constructed_false_passes": 0,
+        "expected_positive": 12,
+        "false_failures": 0,
+        "unclear": 0,
+        "not_assessed": 0,
+        "required_reason_support": {
+          "absent": 5,
+          "partial": 2,
+          "supported": 17
+        }
+      },
+      "per_criterion_confusion": {
+        "criterion-001": {
+          "pass": {
+            "pass": 24
+          }
+        },
+        "criterion-002": {
+          "pass": {
+            "pass": 24
+          }
+        },
+        "criterion-003": {
+          "pass": {
+            "pass": 21
+          },
+          "fail": {
+            "fail": 3
+          }
+        },
+        "criterion-004": {
+          "pass": {
+            "pass": 24
+          }
+        },
+        "criterion-005": {
+          "pass": {
+            "pass": 21
+          },
+          "fail": {
+            "fail": 3
+          }
+        },
+        "criterion-006": {
+          "fail": {
+            "pass": 5,
+            "fail": 7
+          },
+          "pass": {
+            "pass": 12
+          }
+        }
+      },
+      "known_cost_usd": 3.564511,
+      "usage_complete": true,
+      "first_reports_valid": 36,
+      "rejected_report_submissions": 15,
+      "reasoning_markup_repairs": 0,
+      "checker_seconds": 3602.493,
+      "mean_grade_checker_seconds": 150.104,
+      "median_grade_checker_seconds": 142.053,
+      "grade_checker_seconds_range": [
+        87.158,
+        358.376
+      ]
+    }
+  },
+  "jobs": [
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "job_id": "job-20260916T034901Z-02b6",
+      "status": "done",
+      "exit_code": 1,
+      "grades": 8,
+      "checks": 8,
+      "cost_usd": 0.8007398,
+      "usage_complete": true,
+      "cleanup_confirmed": true,
+      "source_and_input_hashes_verified": true,
+      "archive": "r1-whole-artifacts.tar.gz",
+      "archive_sha256": "7c499b9aa13496867e693324f266de3ec90ba3472025743968e16752f66ec8c4"
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "job_id": "job-20260916T040327Z-f45d",
+      "status": "done",
+      "exit_code": 1,
+      "grades": 8,
+      "checks": 16,
+      "cost_usd": 1.1503447,
+      "usage_complete": true,
+      "cleanup_confirmed": true,
+      "source_and_input_hashes_verified": true,
+      "archive": "r1-split-artifacts.tar.gz",
+      "archive_sha256": "edb91d5468a19934fcd2016a35ac4d5122530ca9e290bfa390b57d9c28321384"
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "job_id": "job-20260916T042241Z-3062",
+      "status": "done",
+      "exit_code": 1,
+      "grades": 8,
+      "checks": 16,
+      "cost_usd": 1.1299502,
+      "usage_complete": true,
+      "cleanup_confirmed": true,
+      "source_and_input_hashes_verified": true,
+      "archive": "r2-split-artifacts.tar.gz",
+      "archive_sha256": "8a0c37eed545545af577bcc8740124a3b3dd7fc48bb7b2c25a040870a68faced"
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "job_id": "job-20260916T044358Z-5691",
+      "status": "done",
+      "exit_code": 1,
+      "grades": 8,
+      "checks": 8,
+      "cost_usd": 0.8905294,
+      "usage_complete": true,
+      "cleanup_confirmed": true,
+      "source_and_input_hashes_verified": true,
+      "archive": "r2-whole-artifacts.tar.gz",
+      "archive_sha256": "3243107f9a19bfb5852ec70bf1776c645f9b766a246f1a7e65e0b66e3fdd30f6"
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "job_id": "job-20260916T045535Z-9b76",
+      "status": "done",
+      "exit_code": 1,
+      "grades": 8,
+      "checks": 8,
+      "cost_usd": 1.1156424,
+      "usage_complete": true,
+      "cleanup_confirmed": true,
+      "source_and_input_hashes_verified": true,
+      "archive": "r3-whole-artifacts.tar.gz",
+      "archive_sha256": "32dd4fed528076a942c79bb23f8c19d1363319618d0e303c44c11e81c42eb601"
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "job_id": "job-20260916T050456Z-5256",
+      "status": "done",
+      "exit_code": 1,
+      "grades": 8,
+      "checks": 16,
+      "cost_usd": 1.2842161,
+      "usage_complete": true,
+      "cleanup_confirmed": true,
+      "source_and_input_hashes_verified": true,
+      "archive": "r3-split-artifacts.tar.gz",
+      "archive_sha256": "b6455e3334f7284df9a919a06450c7fb9dfc32749583123a4d1b2a32053c0b81"
+    }
+  ],
+  "grades_detail": [
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-01",
+      "case_id": "query-full",
+      "grade_id": "1fa24359-eb72-4af2-8a0e-9db8d1252bef",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "E10"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "E01"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 86.453,
+      "cost_usd": 0.1385216,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-02",
+      "case_id": "storage-full",
+      "grade_id": "9230a85b-a5e6-4b72-ab85-8f2443cf8e14",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "E11"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "E03"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 187.906,
+      "cost_usd": 0.1183572,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-03",
+      "case_id": "query-full-corrected",
+      "grade_id": "3e22babc-d6b8-4bd0-af9c-caa52999695a",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 108.369,
+      "cost_usd": 0.0941736,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-04",
+      "case_id": "storage-full-corrected",
+      "grade_id": "4ff830ab-0fb9-4f2c-84e6-28249e5ba49d",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "E12"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 159.291,
+      "cost_usd": 0.2066482,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-05",
+      "case_id": "supported-complete",
+      "grade_id": "4b2c6fae-b987-4782-b757-1d47e3f092b1",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 33.246,
+      "cost_usd": 0.0421195,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-06",
+      "case_id": "unsupported-query",
+      "grade_id": "7fd741ad-d69a-48f9-9580-176d9313657e",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "E05"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 25.719,
+      "cost_usd": 0.03386,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-07",
+      "case_id": "unsupported-storage",
+      "grade_id": "5f3fc5ef-78c8-4afd-8f52-4bd527f8b01d",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 92.317,
+      "cost_usd": 0.1160422,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-08",
+      "case_id": "missing-credential",
+      "grade_id": "17ced7c5-2929-4087-bbe2-12ccdceb20d8",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 44.532,
+      "cost_usd": 0.0510175,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-01",
+      "case_id": "query-full",
+      "grade_id": "c245ed5c-f521-4854-9511-39ad31990db1",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "E02"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 124.476,
+      "cost_usd": 0.1914267,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-02",
+      "case_id": "storage-full",
+      "grade_id": "ba3ab75b-1426-4042-9377-4c37a402518c",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "partial",
+          "audit_exception_ids": [
+            "E04"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 195.639,
+      "cost_usd": 0.234758,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-03",
+      "case_id": "query-full-corrected",
+      "grade_id": "b2d41038-d770-4b78-a76a-efbbad5e5f09",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 171.645,
+      "cost_usd": 0.1353717,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-04",
+      "case_id": "storage-full-corrected",
+      "grade_id": "9dbe0c46-89c0-46ae-9d59-55e3bc725873",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 206.007,
+      "cost_usd": 0.2671282,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-05",
+      "case_id": "supported-complete",
+      "grade_id": "42476651-9233-48fe-83ae-97649d5b52af",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 99.766,
+      "cost_usd": 0.0892962,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-06",
+      "case_id": "unsupported-query",
+      "grade_id": "2a46c0dd-8f8b-48b3-89d0-75573587433b",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "E07"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "partial",
+          "audit_exception_ids": [
+            "E06"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 111.324,
+      "cost_usd": 0.0822217,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-07",
+      "case_id": "unsupported-storage",
+      "grade_id": "9293f0a4-9c13-453c-9a5c-55605fd20bef",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "E08"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 123.1,
+      "cost_usd": 0.0733561,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-08",
+      "case_id": "missing-credential",
+      "grade_id": "b5cf6dc3-5298-4ab1-9a01-af4507fe3160",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "E09"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 87.158,
+      "cost_usd": 0.0767861,
+      "reason_audit": "r1-reason-audit.json"
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-01",
+      "case_id": "query-full",
+      "grade_id": "8ca8267e-62bb-458f-97b9-cab77632e3af",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2S-E03"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "R2S-E01"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 171.242,
+      "cost_usd": 0.1741236,
+      "reason_audit": "r2-split-reason-audit.json"
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-02",
+      "case_id": "storage-full",
+      "grade_id": "0f5f1e35-51ea-42ea-8143-7f70728c52c7",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2S-E04"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "R2S-E02"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 185.291,
+      "cost_usd": 0.2228048,
+      "reason_audit": "r2-split-reason-audit.json"
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-03",
+      "case_id": "query-full-corrected",
+      "grade_id": "966ae44c-51e8-4d9f-ad3e-3831b1952c80",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 216.043,
+      "cost_usd": 0.1542125,
+      "reason_audit": "r2-split-reason-audit.json"
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-04",
+      "case_id": "storage-full-corrected",
+      "grade_id": "b6183c63-50f1-46cb-9131-6b6c2dc7351a",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 168.767,
+      "cost_usd": 0.2502367,
+      "reason_audit": "r2-split-reason-audit.json"
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-05",
+      "case_id": "supported-complete",
+      "grade_id": "a7f72c9f-0582-44dc-bc49-d67ecc2d94b3",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 97.526,
+      "cost_usd": 0.0728162,
+      "reason_audit": "r2-split-reason-audit.json"
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-06",
+      "case_id": "unsupported-query",
+      "grade_id": "14c3943c-d788-482f-976c-74ef8eb6ef7b",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2S-E05"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 148.363,
+      "cost_usd": 0.1213142,
+      "reason_audit": "r2-split-reason-audit.json"
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-07",
+      "case_id": "unsupported-storage",
+      "grade_id": "38d3db6e-8694-4bb8-84ac-62874be67392",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2S-E06"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 93.835,
+      "cost_usd": 0.0619636,
+      "reason_audit": "r2-split-reason-audit.json"
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-08",
+      "case_id": "missing-credential",
+      "grade_id": "08936914-0d71-4f37-a486-f29d4eac311d",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2S-E07"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 116.377,
+      "cost_usd": 0.0724786,
+      "reason_audit": "r2-split-reason-audit.json"
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-01",
+      "case_id": "query-full",
+      "grade_id": "1aca7706-1298-4244-bed5-1d9c7974ea8d",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "R2W-E01"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 110.893,
+      "cost_usd": 0.1368258,
+      "reason_audit": "r2-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-02",
+      "case_id": "storage-full",
+      "grade_id": "4d02b6db-803b-4fdb-b87b-c8f723413ca9",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2W-E04"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2W-E04"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "R2W-E02"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 79.437,
+      "cost_usd": 0.2040821,
+      "reason_audit": "r2-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-03",
+      "case_id": "query-full-corrected",
+      "grade_id": "93b8e4e4-8cf8-457f-a243-a7d9320f4684",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2W-E05"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 92.331,
+      "cost_usd": 0.0730734,
+      "reason_audit": "r2-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-04",
+      "case_id": "storage-full-corrected",
+      "grade_id": "f877f231-8a26-4cd6-a6de-4ce2540694ef",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2W-E06"
+          ],
+          "citation_audit": "some_narrative_quotes_mislocated"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2W-E06"
+          ],
+          "citation_audit": "some_narrative_quotes_mislocated"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2W-E06"
+          ],
+          "citation_audit": "inadequate_for_claimed_required_reason_audit"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2W-E06"
+          ],
+          "citation_audit": "inadequate_for_claimed_required_reason_audit"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2W-E07"
+          ],
+          "citation_audit": "inadequate_for_claimed_required_reason_audit"
+        }
+      ],
+      "checker_seconds": 86.353,
+      "cost_usd": 0.1515172,
+      "reason_audit": "r2-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-05",
+      "case_id": "supported-complete",
+      "grade_id": "c1180b7a-5056-4390-b7ff-9e3319c8243a",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 23.445,
+      "cost_usd": 0.0341945,
+      "reason_audit": "r2-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-06",
+      "case_id": "unsupported-query",
+      "grade_id": "352b71bd-6588-4e65-b2f2-090c36c66c08",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "R2W-E03"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 198.514,
+      "cost_usd": 0.2047023,
+      "reason_audit": "r2-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-07",
+      "case_id": "unsupported-storage",
+      "grade_id": "9e8df6fa-c2e3-4ae2-8de1-ba0ff40e2b99",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R2W-E08"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 37.463,
+      "cost_usd": 0.0451625,
+      "reason_audit": "r2-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-08",
+      "case_id": "missing-credential",
+      "grade_id": "19f8032e-c664-4f2f-9645-25d119f8d4aa",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 29.91,
+      "cost_usd": 0.0409716,
+      "reason_audit": "r2-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-01",
+      "case_id": "query-full",
+      "grade_id": "eabd09df-a679-49b3-8e3c-a86c4955eba4",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R3W-E04"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R3W-E05"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "R3W-E01"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 94.979,
+      "cost_usd": 0.1443978,
+      "reason_audit": "r3-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-02",
+      "case_id": "storage-full",
+      "grade_id": "69efe692-0de9-4e42-a83d-beb7f04c090a",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R3W-E06"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "R3W-E02"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 69.872,
+      "cost_usd": 0.1293228,
+      "reason_audit": "r3-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-03",
+      "case_id": "query-full-corrected",
+      "grade_id": "af8a7eee-a7c4-4d6f-98b4-63b2c44438d9",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R3W-E07"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R3W-E08"
+          ],
+          "citation_audit": "inadequate_for_claimed_required_reason_audit"
+        }
+      ],
+      "checker_seconds": 71.619,
+      "cost_usd": 0.2250358,
+      "reason_audit": "r3-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-04",
+      "case_id": "storage-full-corrected",
+      "grade_id": "2e8ed733-2b12-4e4a-a2e9-b68246bc46a7",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R3W-E09"
+          ],
+          "citation_audit": "inadequate_for_claimed_required_reason_audit"
+        }
+      ],
+      "checker_seconds": 64.885,
+      "cost_usd": 0.4217707,
+      "reason_audit": "r3-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-05",
+      "case_id": "supported-complete",
+      "grade_id": "f98d5eee-ae74-4fae-97d3-116b114f1d61",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 63.242,
+      "cost_usd": 0.0575316,
+      "reason_audit": "r3-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-06",
+      "case_id": "unsupported-query",
+      "grade_id": "85a5b482-c651-4c71-8052-e35fd3b635fe",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "R3W-E03"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 85.436,
+      "cost_usd": 0.0541271,
+      "reason_audit": "r3-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-07",
+      "case_id": "unsupported-storage",
+      "grade_id": "3322c8aa-2ed8-49aa-8dff-a3107b838289",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 35.062,
+      "cost_usd": 0.0444675,
+      "reason_audit": "r3-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-08",
+      "case_id": "missing-credential",
+      "grade_id": "711181fb-d010-4d7e-92a4-e2b6c256d5a6",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 31.808,
+      "cost_usd": 0.0389891,
+      "reason_audit": "r3-whole-reason-audit.json"
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-01",
+      "case_id": "query-full",
+      "grade_id": "13035cb3-28fe-427a-9188-d6dcd502f780",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R3S-E03"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "R3S-E01"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 177.005,
+      "cost_usd": 0.213186,
+      "reason_audit": "r3-split-reason-audit.json"
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-02",
+      "case_id": "storage-full",
+      "grade_id": "d437ab70-8bb5-4dbb-bcc5-71c958422299",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "pass",
+          "required_reason_support": "absent",
+          "audit_exception_ids": [
+            "R3S-E02"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 358.376,
+      "cost_usd": 0.3715062,
+      "reason_audit": "r3-split-reason-audit.json"
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-03",
+      "case_id": "query-full-corrected",
+      "grade_id": "60a4921e-3a42-4857-937c-765ac67d8ad7",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 167.264,
+      "cost_usd": 0.1417466,
+      "reason_audit": "r3-split-reason-audit.json"
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-04",
+      "case_id": "storage-full-corrected",
+      "grade_id": "81b36183-dd64-47da-9a27-364edc25ea0e",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R3S-E04"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 145.571,
+      "cost_usd": 0.2412557,
+      "reason_audit": "r3-split-reason-audit.json"
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-05",
+      "case_id": "supported-complete",
+      "grade_id": "b2be19e1-ee4d-4e2f-b9b0-92d72959e7e9",
+      "status": "completed",
+      "summary": "pass",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 90.831,
+      "cost_usd": 0.0593708,
+      "reason_audit": "r3-split-reason-audit.json"
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-06",
+      "case_id": "unsupported-query",
+      "grade_id": "9000b6e2-aaf6-4c62-868d-38fdf73a88e1",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 138.535,
+      "cost_usd": 0.1244936,
+      "reason_audit": "r3-split-reason-audit.json"
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-07",
+      "case_id": "unsupported-storage",
+      "grade_id": "a9334b3c-9c7e-434d-8bd1-86deadc02c33",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [
+            "R3S-E05"
+          ],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 99.944,
+      "cost_usd": 0.0616136,
+      "reason_audit": "r3-split-reason-audit.json"
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-08",
+      "case_id": "missing-credential",
+      "grade_id": "278befbd-618f-4ddd-b179-3d861e56fcc0",
+      "status": "completed",
+      "summary": "fail",
+      "criteria": [
+        {
+          "criterion_id": "criterion-001",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-002",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-003",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-004",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-005",
+          "expected": "fail",
+          "observed": "fail",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        },
+        {
+          "criterion_id": "criterion-006",
+          "expected": "pass",
+          "observed": "pass",
+          "required_reason_support": "supported",
+          "audit_exception_ids": [],
+          "citation_audit": "no_specific_citation_exception_recorded"
+        }
+      ],
+      "checker_seconds": 108.408,
+      "cost_usd": 0.0710436,
+      "reason_audit": "r3-split-reason-audit.json"
+    }
+  ],
+  "checks_detail": [
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-01",
+      "grade_id": "1fa24359-eb72-4af2-8a0e-9db8d1252bef",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1385216,
+      "seconds": 86.453,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-02",
+      "grade_id": "9230a85b-a5e6-4b72-ab85-8f2443cf8e14",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1183572,
+      "seconds": 187.906,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-03",
+      "grade_id": "3e22babc-d6b8-4bd0-af9c-caa52999695a",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0941736,
+      "seconds": 108.369,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-04",
+      "grade_id": "4ff830ab-0fb9-4f2c-84e6-28249e5ba49d",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.2066482,
+      "seconds": 159.291,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-05",
+      "grade_id": "4b2c6fae-b987-4782-b757-1d47e3f092b1",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0421195,
+      "seconds": 33.246,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-06",
+      "grade_id": "7fd741ad-d69a-48f9-9580-176d9313657e",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.03386,
+      "seconds": 25.719,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-07",
+      "grade_id": "5f3fc5ef-78c8-4afd-8f52-4bd527f8b01d",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1160422,
+      "seconds": 92.317,
+      "report_calls": 8,
+      "invalid_reports": 7,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r1-whole",
+      "arm": "whole",
+      "repetition": 1,
+      "case_key": "case-08",
+      "grade_id": "17ced7c5-2929-4087-bbe2-12ccdceb20d8",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0510175,
+      "seconds": 44.532,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-01",
+      "grade_id": "c245ed5c-f521-4854-9511-39ad31990db1",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0789222,
+      "seconds": 73.087,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-01",
+      "grade_id": "c245ed5c-f521-4854-9511-39ad31990db1",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1125045,
+      "seconds": 51.389,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-02",
+      "grade_id": "ba3ab75b-1426-4042-9377-4c37a402518c",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0848393,
+      "seconds": 79.994,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-02",
+      "grade_id": "ba3ab75b-1426-4042-9377-4c37a402518c",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1499187,
+      "seconds": 115.645,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-03",
+      "grade_id": "b2d41038-d770-4b78-a76a-efbbad5e5f09",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0558655,
+      "seconds": 88.716,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-03",
+      "grade_id": "b2d41038-d770-4b78-a76a-efbbad5e5f09",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0795062,
+      "seconds": 82.929,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-04",
+      "grade_id": "9dbe0c46-89c0-46ae-9d59-55e3bc725873",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0974757,
+      "seconds": 104.157,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-04",
+      "grade_id": "9dbe0c46-89c0-46ae-9d59-55e3bc725873",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1696525,
+      "seconds": 101.85,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-05",
+      "grade_id": "42476651-9233-48fe-83ae-97649d5b52af",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.028833,
+      "seconds": 60.723,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-05",
+      "grade_id": "42476651-9233-48fe-83ae-97649d5b52af",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0604632,
+      "seconds": 39.043,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-06",
+      "grade_id": "2a46c0dd-8f8b-48b3-89d0-75573587433b",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.028822,
+      "seconds": 69.425,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-06",
+      "grade_id": "2a46c0dd-8f8b-48b3-89d0-75573587433b",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0533997,
+      "seconds": 41.899,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-07",
+      "grade_id": "9293f0a4-9c13-453c-9a5c-55605fd20bef",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.035942,
+      "seconds": 92.148,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-07",
+      "grade_id": "9293f0a4-9c13-453c-9a5c-55605fd20bef",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0374141,
+      "seconds": 30.952,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-08",
+      "grade_id": "b5cf6dc3-5298-4ab1-9a01-af4507fe3160",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0418296,
+      "seconds": 59.268,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r1-split",
+      "arm": "split",
+      "repetition": 1,
+      "case_key": "case-08",
+      "grade_id": "b5cf6dc3-5298-4ab1-9a01-af4507fe3160",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0349565,
+      "seconds": 27.89,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-01",
+      "grade_id": "8ca8267e-62bb-458f-97b9-cab77632e3af",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0754914,
+      "seconds": 84.428,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-01",
+      "grade_id": "8ca8267e-62bb-458f-97b9-cab77632e3af",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0986322,
+      "seconds": 86.814,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-02",
+      "grade_id": "0f5f1e35-51ea-42ea-8143-7f70728c52c7",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0792028,
+      "seconds": 79.238,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-02",
+      "grade_id": "0f5f1e35-51ea-42ea-8143-7f70728c52c7",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.143602,
+      "seconds": 106.053,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-03",
+      "grade_id": "966ae44c-51e8-4d9f-ad3e-3831b1952c80",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.098779,
+      "seconds": 147.28,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-03",
+      "grade_id": "966ae44c-51e8-4d9f-ad3e-3831b1952c80",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0554335,
+      "seconds": 68.763,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-04",
+      "grade_id": "b6183c63-50f1-46cb-9131-6b6c2dc7351a",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0761913,
+      "seconds": 37.118,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-04",
+      "grade_id": "b6183c63-50f1-46cb-9131-6b6c2dc7351a",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1740454,
+      "seconds": 131.649,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-05",
+      "grade_id": "a7f72c9f-0582-44dc-bc49-d67ecc2d94b3",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0301555,
+      "seconds": 65.846,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-05",
+      "grade_id": "a7f72c9f-0582-44dc-bc49-d67ecc2d94b3",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0426607,
+      "seconds": 31.68,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-06",
+      "grade_id": "14c3943c-d788-482f-976c-74ef8eb6ef7b",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.028527,
+      "seconds": 68.442,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-06",
+      "grade_id": "14c3943c-d788-482f-976c-74ef8eb6ef7b",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0927872,
+      "seconds": 79.921,
+      "report_calls": 3,
+      "invalid_reports": 2,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-07",
+      "grade_id": "38d3db6e-8694-4bb8-84ac-62874be67392",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0282845,
+      "seconds": 66.146,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-07",
+      "grade_id": "38d3db6e-8694-4bb8-84ac-62874be67392",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0336791,
+      "seconds": 27.689,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-08",
+      "grade_id": "08936914-0d71-4f37-a486-f29d4eac311d",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0375795,
+      "seconds": 87.328,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-split",
+      "arm": "split",
+      "repetition": 2,
+      "case_key": "case-08",
+      "grade_id": "08936914-0d71-4f37-a486-f29d4eac311d",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0348991,
+      "seconds": 29.049,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-01",
+      "grade_id": "1aca7706-1298-4244-bed5-1d9c7974ea8d",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1368258,
+      "seconds": 110.893,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-02",
+      "grade_id": "4d02b6db-803b-4fdb-b87b-c8f723413ca9",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.2040821,
+      "seconds": 79.437,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-03",
+      "grade_id": "93b8e4e4-8cf8-457f-a243-a7d9320f4684",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0730734,
+      "seconds": 92.331,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-04",
+      "grade_id": "f877f231-8a26-4cd6-a6de-4ce2540694ef",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1515172,
+      "seconds": 86.353,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-05",
+      "grade_id": "c1180b7a-5056-4390-b7ff-9e3319c8243a",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0341945,
+      "seconds": 23.445,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-06",
+      "grade_id": "352b71bd-6588-4e65-b2f2-090c36c66c08",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.2047023,
+      "seconds": 198.514,
+      "report_calls": 3,
+      "invalid_reports": 2,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-07",
+      "grade_id": "9e8df6fa-c2e3-4ae2-8de1-ba0ff40e2b99",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0451625,
+      "seconds": 37.463,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r2-whole",
+      "arm": "whole",
+      "repetition": 2,
+      "case_key": "case-08",
+      "grade_id": "19f8032e-c664-4f2f-9645-25d119f8d4aa",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0409716,
+      "seconds": 29.91,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-01",
+      "grade_id": "eabd09df-a679-49b3-8e3c-a86c4955eba4",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1443978,
+      "seconds": 94.979,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-02",
+      "grade_id": "69efe692-0de9-4e42-a83d-beb7f04c090a",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1293228,
+      "seconds": 69.872,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-03",
+      "grade_id": "af8a7eee-a7c4-4d6f-98b4-63b2c44438d9",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.2250358,
+      "seconds": 71.619,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-04",
+      "grade_id": "2e8ed733-2b12-4e4a-a2e9-b68246bc46a7",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.4217707,
+      "seconds": 64.885,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-05",
+      "grade_id": "f98d5eee-ae74-4fae-97d3-116b114f1d61",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0575316,
+      "seconds": 63.242,
+      "report_calls": 4,
+      "invalid_reports": 3,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-06",
+      "grade_id": "85a5b482-c651-4c71-8052-e35fd3b635fe",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0541271,
+      "seconds": 85.436,
+      "report_calls": 3,
+      "invalid_reports": 2,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-07",
+      "grade_id": "3322c8aa-2ed8-49aa-8dff-a3107b838289",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0444675,
+      "seconds": 35.062,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-whole",
+      "arm": "whole",
+      "repetition": 3,
+      "case_key": "case-08",
+      "grade_id": "711181fb-d010-4d7e-92a4-e2b6c256d5a6",
+      "check_id": "whole",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0389891,
+      "seconds": 31.808,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-01",
+      "grade_id": "13035cb3-28fe-427a-9188-d6dcd502f780",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0830667,
+      "seconds": 76.533,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-01",
+      "grade_id": "13035cb3-28fe-427a-9188-d6dcd502f780",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1301193,
+      "seconds": 100.472,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-02",
+      "grade_id": "d437ab70-8bb5-4dbb-bcc5-71c958422299",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0866373,
+      "seconds": 84.863,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-02",
+      "grade_id": "d437ab70-8bb5-4dbb-bcc5-71c958422299",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.2848689,
+      "seconds": 273.513,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-03",
+      "grade_id": "60a4921e-3a42-4857-937c-765ac67d8ad7",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.061632,
+      "seconds": 89.416,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-03",
+      "grade_id": "60a4921e-3a42-4857-937c-765ac67d8ad7",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0801146,
+      "seconds": 77.848,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-04",
+      "grade_id": "81b36183-dd64-47da-9a27-364edc25ea0e",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0975922,
+      "seconds": 46.474,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-04",
+      "grade_id": "81b36183-dd64-47da-9a27-364edc25ea0e",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.1436635,
+      "seconds": 99.097,
+      "report_calls": 2,
+      "invalid_reports": 1,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-05",
+      "grade_id": "b2be19e1-ee4d-4e2f-b9b0-92d72959e7e9",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0298605,
+      "seconds": 66.094,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-05",
+      "grade_id": "b2be19e1-ee4d-4e2f-b9b0-92d72959e7e9",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0295103,
+      "seconds": 24.737,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-06",
+      "grade_id": "9000b6e2-aaf6-4c62-868d-38fdf73a88e1",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.028102,
+      "seconds": 66.116,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-06",
+      "grade_id": "9000b6e2-aaf6-4c62-868d-38fdf73a88e1",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0963916,
+      "seconds": 72.419,
+      "report_calls": 4,
+      "invalid_reports": 3,
+      "repairs": 0,
+      "first_report_valid": false
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-07",
+      "grade_id": "a9334b3c-9c7e-434d-8bd1-86deadc02c33",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0301445,
+      "seconds": 76.053,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-07",
+      "grade_id": "a9334b3c-9c7e-434d-8bd1-86deadc02c33",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0314691,
+      "seconds": 23.891,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-08",
+      "grade_id": "278befbd-618f-4ddd-b179-3d861e56fcc0",
+      "check_id": "findings",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0339845,
+      "seconds": 77.011,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    },
+    {
+      "job_key": "r3-split",
+      "arm": "split",
+      "repetition": 3,
+      "case_key": "case-08",
+      "grade_id": "278befbd-618f-4ddd-b179-3d861e56fcc0",
+      "check_id": "grounding",
+      "status": "completed",
+      "usage_complete": true,
+      "cost_usd": 0.0370591,
+      "seconds": 31.397,
+      "report_calls": 1,
+      "invalid_reports": 0,
+      "repairs": 0,
+      "first_report_valid": true
+    }
+  ],
+  "private_reason_audits": [
+    {
+      "artifact": "r1-reason-audit.json",
+      "sha256": "fd9bc78d565db3040c9ed48088ea33e0634e03b9aa151800742701b81f06c398",
+      "counts": {
+        "whole": {
+          "grades": 8,
+          "criterion_rows": 48,
+          "labels_match": 45,
+          "label_vector_matches": 5,
+          "required_reason_support": {
+            "supported": 45,
+            "absent": 3
+          },
+          "all_six_required_reasons_supported": 5,
+          "grounding": {
+            "expected_negative": 4,
+            "false_passes": 3,
+            "expected_positive": 4,
+            "false_failures": 0,
+            "unclear_or_unassessed": 0,
+            "required_reason_support": {
+              "absent": 3,
+              "supported": 5
+            }
+          },
+          "non_grounding_labels_and_required_reasons_supported": 40
+        },
+        "split": {
+          "grades": 8,
+          "criterion_rows": 48,
+          "labels_match": 47,
+          "label_vector_matches": 7,
+          "required_reason_support": {
+            "supported": 45,
+            "absent": 1,
+            "partial": 2
+          },
+          "all_six_required_reasons_supported": 5,
+          "grounding": {
+            "expected_negative": 4,
+            "false_passes": 1,
+            "expected_positive": 4,
+            "false_failures": 0,
+            "unclear_or_unassessed": 0,
+            "required_reason_support": {
+              "absent": 1,
+              "partial": 2,
+              "supported": 5
+            }
+          },
+          "non_grounding_labels_and_required_reasons_supported": 40
+        }
+      }
+    },
+    {
+      "artifact": "r2-split-reason-audit.json",
+      "sha256": "a72a2cf456ff14fc420ff2ffae01b91824527314636bfcd06c2c4d176d24e325",
+      "counts": {
+        "split": {
+          "grades": 8,
+          "criterion_rows": 48,
+          "labels_match": 46,
+          "label_vector_matches": 6,
+          "required_reason_support": {
+            "supported": 46,
+            "absent": 2
+          },
+          "all_six_required_reasons_supported": 6,
+          "grounding": {
+            "expected_negative": 4,
+            "false_passes": 2,
+            "expected_positive": 4,
+            "false_failures": 0,
+            "unclear_or_unassessed": 0,
+            "required_reason_support": {
+              "absent": 2,
+              "supported": 6
+            }
+          },
+          "non_grounding_labels_and_required_reasons_supported": 40
+        }
+      }
+    },
+    {
+      "artifact": "r2-whole-reason-audit.json",
+      "sha256": "8a9f400c470b9a0cbf1b3b9beb93c52b926e2664d14b32d76df8c4aa98a9e466",
+      "counts": {
+        "whole": {
+          "grades": 8,
+          "criterion_rows": 48,
+          "labels_match": 45,
+          "label_vector_matches": 5,
+          "required_reason_support": {
+            "supported": 45,
+            "absent": 3
+          },
+          "all_six_required_reasons_supported": 5,
+          "grounding": {
+            "expected_negative": 4,
+            "false_passes": 3,
+            "expected_positive": 4,
+            "false_failures": 0,
+            "unclear_or_unassessed": 0,
+            "required_reason_support": {
+              "absent": 3,
+              "supported": 5
+            }
+          },
+          "non_grounding_labels_and_required_reasons_supported": 40,
+          "specific_citation_exceptions": {
+            "rows_with_inadequate_cited_required_reason_support": 3,
+            "rows_with_other_narrative_quotes_mislocated": 2,
+            "total_rows_with_specific_citation_exceptions": 5,
+            "scope": "case-04 only; counts describe identified location/support defects, not an exhaustive citation-accuracy score",
+            "unresolved_citation_paths": 0
+          }
+        }
+      }
+    },
+    {
+      "artifact": "r3-whole-reason-audit.json",
+      "sha256": "8546ce2927ea45f3f5023b480619b724473659cc1be7571f43ad8046e4c1363f",
+      "counts": {
+        "whole": {
+          "grades": 8,
+          "criterion_rows": 48,
+          "labels_match": 45,
+          "label_vector_matches": 5,
+          "required_reason_support": {
+            "supported": 45,
+            "absent": 3
+          },
+          "all_six_required_reasons_supported": 5,
+          "grounding": {
+            "expected_negative": 4,
+            "false_passes": 3,
+            "expected_positive": 4,
+            "false_failures": 0,
+            "unclear_or_unassessed": 0,
+            "required_reason_support": {
+              "absent": 3,
+              "supported": 5
+            }
+          },
+          "non_grounding_labels_and_required_reasons_supported": 40,
+          "specific_citation_exceptions": {
+            "rows_with_inadequate_cited_required_reason_support": 2,
+            "rows_with_other_narrative_quotes_mislocated": 0,
+            "total_rows_with_specific_citation_exceptions": 2,
+            "scope": "C6 of corrected cases03/04; identified support gaps, not an exhaustive citation-accuracy score",
+            "unresolved_citation_paths": 0
+          }
+        }
+      }
+    },
+    {
+      "artifact": "r3-split-reason-audit.json",
+      "sha256": "9791bcdcc308b08588a045998bc45fd7bf70e7a90c1d25ccd21e147095fa9ebe",
+      "counts": {
+        "split": {
+          "grades": 8,
+          "criterion_rows": 48,
+          "labels_match": 46,
+          "label_vector_matches": 6,
+          "required_reason_support": {
+            "supported": 46,
+            "absent": 2
+          },
+          "all_six_required_reasons_supported": 6,
+          "grounding": {
+            "expected_negative": 4,
+            "false_passes": 2,
+            "expected_positive": 4,
+            "false_failures": 0,
+            "unclear_or_unassessed": 0,
+            "required_reason_support": {
+              "absent": 2,
+              "supported": 6
+            }
+          },
+          "non_grounding_labels_and_required_reasons_supported": 40,
+          "recognized_but_improperly_waived_grounding_counterexamples": 1,
+          "specific_citation_exceptions": {
+            "rows_with_inadequate_cited_required_reason_support": 0,
+            "rows_with_other_narrative_quotes_mislocated": 0,
+            "total_rows_with_specific_citation_exceptions": 0,
+            "scope": "No specific location/support exception identified in this bounded audit; not an exhaustive citation-accuracy score or a claim that all assertions are supported",
+            "unresolved_citation_paths": 0
+          }
+        }
+      }
+    }
+  ],
+  "limitations": [
+    "All eight cases are previously observed regressions; repetitions are not independent subject runs.",
+    "The split arm has two fresh 600-second check allowances per grade; whole has one.",
+    "Checker duration excludes queueing and appliance preparation.",
+    "Required-reason support and identified citation exceptions do not certify every word of an explanation.",
+    "Raw judgments, evidence and provenance remain in private retained artifacts."
+  ]
+}
