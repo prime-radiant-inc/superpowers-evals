@@ -805,6 +805,8 @@ export async function runGauntletCheck(args: {
   deadlineMs?: number;
   /** Compatibility override for the normal runner's exact duration spelling. */
   maxTime?: string;
+  /** Compatibility override for the normal runner's report-publication grace. */
+  reportGrace?: string;
   /** Observe the normal runner's parent stop while the role is owned. */
   shouldStop?: () => boolean;
   /** The service may run this provider-free probe for every selected check
@@ -815,7 +817,9 @@ export async function runGauntletCheck(args: {
   const checkId = args.context.input.check_id;
   if (
     !args.initialAllocation &&
-    (args.deadlineMs !== undefined || args.maxTime !== undefined)
+    (args.deadlineMs !== undefined ||
+      args.maxTime !== undefined ||
+      args.reportGrace !== undefined)
   ) {
     const fallback = {
       out_dir: 'assessment',
@@ -1011,6 +1015,27 @@ export async function runGauntletCheck(args: {
       },
     );
   }
+  const reportGraceMs =
+    args.reportGrace === undefined
+      ? null
+      : durationMilliseconds(args.reportGrace);
+  if (
+    args.initialAllocation === true &&
+    args.reportGrace !== undefined &&
+    (reportGraceMs === null || reportGraceMs <= 0)
+  ) {
+    const fallback = {
+      out_dir: 'assessment',
+      model: 'unknown',
+      started_at: null,
+      finished_at: null,
+      process_exit: null,
+      stop_cause: null,
+    } as ReturnType<RoleRecordStore['read']>;
+    return execution(checkId, fallback, emptyAccounting(), 'errored', {
+      error: 'Gauntlet compatibility report grace is invalid',
+    });
+  }
 
   if (args.contractProbed !== true) {
     try {
@@ -1069,6 +1094,18 @@ export async function runGauntletCheck(args: {
       },
     );
   }
+  if (reportGraceMs !== null && deadlineMs <= reportGraceMs + 5_000) {
+    return execution(
+      checkId,
+      currentRole(store, initialRole),
+      emptyAccounting(),
+      'errored',
+      {
+        error:
+          'Gauntlet assessment allowance must exceed report grace plus five seconds',
+      },
+    );
+  }
 
   let invocationError: string | null = null;
   let processCleanup = true;
@@ -1091,6 +1128,9 @@ export async function runGauntletCheck(args: {
         `agent=${model}`,
         '--max-time',
         args.maxTime ?? `${Math.ceil(deadlineMs / 1000)}s`,
+        ...(args.reportGrace === undefined
+          ? []
+          : ['--report-grace', args.reportGrace]),
       ],
       runDir: checkDir,
       env: args.context.env,

@@ -93,6 +93,8 @@ export type GradeRuntime = {
     deadlineMs?: number;
     /** Preserve the normal runner's exact Gauntlet duration spelling. */
     maxTime?: string;
+    /** Preserve the normal runner's explicit result-publication allowance. */
+    reportGrace?: string;
     /** Observe the normal runner's parent stop while the role is owned. */
     shouldStop?: () => boolean;
   };
@@ -1167,6 +1169,18 @@ function assertInitialCompatibility(
       'initial Gauntlet duration override must equal the frozen check timeout',
     );
   }
+  if (initial.reportGrace !== undefined) {
+    const reportGraceMs = durationMilliseconds(initial.reportGrace);
+    if (
+      reportGraceMs === null ||
+      reportGraceMs <= 0 ||
+      timeoutMs <= reportGraceMs + 5_000
+    ) {
+      throw new Error(
+        'initial Gauntlet timeout must exceed report grace plus the publication reserve',
+      );
+    }
+  }
   const role = GauntletRoleRecordSchema.parse(initial.roleStore.read());
   const expectedOutput = resolve(join(sourceRoot, role.out_dir));
   if (resolve(initial.outputDir) !== expectedOutput) {
@@ -1485,6 +1499,9 @@ export async function runPreparedGrade(
                   ...(runtime.initialGauntlet.maxTime === undefined
                     ? {}
                     : { maxTime: runtime.initialGauntlet.maxTime }),
+                  ...(runtime.initialGauntlet.reportGrace === undefined
+                    ? {}
+                    : { reportGrace: runtime.initialGauntlet.reportGrace }),
                   ...(runtime.initialGauntlet.shouldStop === undefined
                     ? {}
                     : { shouldStop: runtime.initialGauntlet.shouldStop }),

@@ -40,6 +40,7 @@ import {
   type FinalVerdict,
   type GauntletLayer,
   GauntletLayerSchema,
+  type RunError,
   type RunErrorStage,
 } from '../contracts/verdict.ts';
 import { buildRunEconomics } from '../economics.ts';
@@ -54,6 +55,7 @@ import { runPreparedGrade } from '../grading/service.ts';
 import { allocateInitialGrade } from '../grading/store.ts';
 import type { AtifNormalizationContext } from '../normalize/context.ts';
 import { estimateUsageSidecar } from '../obol/index.ts';
+import { type AssessmentBudget, durationMs } from '../story-meta.ts';
 import { projectConversationStory } from './conversation-input.ts';
 import { invokeGauntletRole, type RoleRecordStore } from './gauntlet-role.ts';
 import { type RunIdentity, writePhase } from './phase.ts';
@@ -82,6 +84,7 @@ export type PreparedConversation = {
   gauntletBin: string;
   graderModel: string;
   maxTime: string;
+  assessmentBudget: AssessmentBudget;
   envBase: Readonly<Record<string, string | undefined>>;
   shouldStop: () => boolean;
   identity: RunIdentity;
@@ -129,14 +132,6 @@ function retainConversationRecord(
   return fallback;
 }
 
-function durationMs(value: string): number {
-  const match = /^(\d+)(ms|s|m|h)?$/.exec(value);
-  if (!match) throw new Error(`invalid role duration: ${value}`);
-  return (
-    Number(match[1]) *
-    ({ ms: 1, s: 1000, m: 60000, h: 3600000 }[match[2] ?? 's'] ?? 1000)
-  );
-}
 function runId(scenario: string): string {
   if (!/^[a-zA-Z0-9-]+$/.test(scenario))
     throw new Error('invalid conversation scenario id');
@@ -148,7 +143,7 @@ function runId(scenario: string): string {
       'Z',
     )}_${Math.random().toString(36).slice(2, 6).padEnd(4, '0')}`;
 }
-function regularFile(root: string, path: string): string {
+export function regularFile(root: string, path: string): string {
   EvidenceIndexSchema.parse({ files: [path] });
   const full = join(root, path);
   const real = realpathSync(full);
@@ -244,6 +239,7 @@ function initialPreparedGrade(args: {
   rubric: PreparedGrade['rubric'];
   launcher: string;
   connection: Connection;
+  assessmentBudget: AssessmentBudget;
 }): PreparedGrade {
   const recipe = {
     schema_version: 1 as const,
@@ -256,7 +252,7 @@ function initialPreparedGrade(args: {
         criteria: args.rubric.criteria.map(
           (criterion) => criterion.criterion_id,
         ),
-        timeout_seconds: 120,
+        timeout_seconds: args.assessmentBudget.totalMs / 1000,
         config: {},
       },
     ],
@@ -360,6 +356,7 @@ async function runConversation(
   let gauntlet: GauntletLayer | null = null;
   let checks = [...a.preRecords];
   let stage: RunErrorStage = 'setup';
+  let checkError: RunError | null = null;
   let captureEmpty = true;
   const files: string[] = [];
   const index = () => {
@@ -589,17 +586,17 @@ async function runConversation(
     index();
     if (await stopRequested()) return stopped();
     if (post.exitCode !== 0)
-      return fail(
-        'checks',
-        `post-checks crashed (exit ${post.exitCode}): ${post.stderr}`,
-      );
+      checkError = {
+        stage: 'checks',
+        message: `post-checks crashed (exit ${post.exitCode}): ${post.stderr}`,
+      };
     if (a.expectedChecks !== null) {
       const mismatch = compareRecords(a.expectedChecks, checks);
       if (mismatch.missing.length || mismatch.unexpected.length) {
-        return fail(
-          'checks',
-          `expected-check manifest mismatch: ${JSON.stringify(mismatch)}`,
-        );
+        checkError ??= {
+          stage: 'checks',
+          message: `expected-check manifest mismatch: ${JSON.stringify(mismatch)}`,
+        };
       }
     }
     stage = 'gauntlet';
@@ -622,6 +619,7 @@ async function runConversation(
         rubric: fullRubric,
         launcher,
         connection,
+        assessmentBudget: a.assessmentBudget,
       });
       const signal = new AbortController();
       const stopPoll = setInterval(() => {
@@ -636,8 +634,9 @@ async function runConversation(
           initialGauntlet: {
             roleStore: assessmentRoleStore(a.runDir),
             outputDir: join(a.runDir, roles.assessment.out_dir),
-            deadlineMs: 120000,
-            maxTime: '2m',
+            deadlineMs: a.assessmentBudget.totalMs,
+            maxTime: `${a.assessmentBudget.totalMs}ms`,
+            reportGrace: `${a.assessmentBudget.reportGraceMs}ms`,
             shouldStop: a.shouldStop,
           },
         });
@@ -703,7 +702,7 @@ async function runConversation(
       gauntlet,
       checks,
       captureEmpty,
-      error: null,
+      error: checkError,
       expected: a.expectedChecks,
     });
     return { ...verdict, conversation };

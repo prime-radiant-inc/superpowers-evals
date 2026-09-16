@@ -19,6 +19,7 @@ import { snapshotDir } from '../src/capture/index.ts';
 import type { RunEconomics } from '../src/economics.ts';
 import { getEnv } from '../src/env.ts';
 import { runPreparedConversation } from '../src/runner/conversation.ts';
+import { assessmentBudgetFromStory } from '../src/story-meta.ts';
 
 const PI_SESSION_LAUNCH_FIXTURE = resolve(
   import.meta.dir,
@@ -39,7 +40,7 @@ function setup(mode = 'refusal') {
   writeFileSync(join(runDir, 'fixture-mode'), mode);
   writeFileSync(
     join(scenarioDir, 'story.md'),
-    '---\nid: scenario\ntitle: Demo\nquorum_mode: conversation\nquorum_max_time: 10m\n---\nPlease fix pricing.\n\n## Acceptance Criteria\n- Fix pricing\n',
+    '---\nid: scenario\ntitle: Demo\nquorum_mode: conversation\nquorum_max_time: 10m\nquorum_assessment_max_time: 10m\nquorum_assessment_report_grace: 60s\n---\nPlease fix pricing.\n\n## Acceptance Criteria\n- Fix pricing\n',
   );
   writeFileSync(join(scenarioDir, 'oracle.cjs'), 'process.exit(1)');
   writeFileSync(
@@ -77,6 +78,9 @@ function setup(mode = 'refusal') {
     gauntletBin,
     graderModel: 'offline',
     maxTime: '1s',
+    assessmentBudget: assessmentBudgetFromStory(
+      readFileSync(join(scenarioDir, 'story.md'), 'utf8'),
+    )!,
     envBase: {
       PATH: getEnv('PATH'),
       HOME: runDir,
@@ -239,8 +243,8 @@ for (const checkerPresent of [true, false])
     const roles = JSON.parse(
       readFileSync(join(args.runDir, 'gauntlet-roles.json'), 'utf8'),
     );
-    if (checkerPresent) expect(roles.assessment.started_at).not.toBeNull();
-    else expect(roles.assessment.started_at).toBeNull();
+    expect(roles.assessment.started_at).not.toBeNull();
+    expect(verdict.gauntlet?.criteria?.length).toBeGreaterThan(0);
   }, 30_000);
 
 test('completed refusal retains evidence and failing oracle still reaches isolated assessment', async () => {
@@ -263,7 +267,12 @@ test('completed refusal retains evidence and failing oracle still reaches isolat
   expect(calls[1].flags[calls[1].flags.indexOf('--model') + 1]).toBe(
     'agent=offline',
   );
-  expect(calls[1].flags[calls[1].flags.indexOf('--max-time') + 1]).toBe('2m');
+  expect(calls[1].flags[calls[1].flags.indexOf('--max-time') + 1]).toBe(
+    '600000ms',
+  );
+  expect(calls[1].flags[calls[1].flags.indexOf('--report-grace') + 1]).toBe(
+    '60000ms',
+  );
   expect(calls[1].input).toBe(
     readFileSync(join(args.runDir, 'conversation-input/rubric.md'), 'utf8'),
   );
@@ -310,7 +319,7 @@ test('completed refusal retains evidence and failing oracle still reaches isolat
         id: 'initial-assessment',
         checker: 'gauntlet-assess',
         criteria: ['criterion-001'],
-        timeout_seconds: 120,
+        timeout_seconds: 600,
       },
     ],
   });
@@ -403,7 +412,7 @@ for (const mode of ['conversation-hang', 'assessment-hang'])
       mode === 'assessment-hang' ? 'completed' : 'stopped',
     );
   });
-test('a crashed checker preserves completion and records but starts no assessment', async () => {
+test('a crashed checker preserves completion, records and independent assessment', async () => {
   const args = setup();
   writeFileSync(
     args.checksSh,
@@ -417,7 +426,8 @@ test('a crashed checker preserves completion and records but starts no assessmen
     readFileSync(join(args.runDir, 'invocations.jsonl'), 'utf8')
       .trim()
       .split('\n'),
-  ).toHaveLength(1);
+  ).toHaveLength(2);
+  expect(v.gauntlet?.criteria?.length).toBeGreaterThan(0);
 });
 test('cancellation after oracle starts no assessment', async () => {
   const args = setup();
@@ -467,8 +477,18 @@ test('runner rejects an unsupported family even when it uses the Pi normalizer',
   expect(existsSync(join(result.runDir, 'coding-agent-workdir'))).toBe(false);
 });
 
-test('full runner uses prepared launcher/home and returns the persisted completed verdict', async () => {
+test.each([
+  '10m',
+  '5m',
+])('full runner uses prepared launcher/home and the declared %s assessment budget', async (total) => {
   const args = setup();
+  writeFileSync(
+    args.storyPath,
+    readFileSync(args.storyPath, 'utf8').replace(
+      'quorum_assessment_max_time: 10m',
+      `quorum_assessment_max_time: ${total}`,
+    ),
+  );
   const agents = join(args.runDir, 'agents');
   const context = join(agents, 'claude-context');
   mkdirSync(context, { recursive: true });
@@ -513,7 +533,8 @@ test('full runner uses prepared launcher/home and returns the persisted complete
       .conversation,
   ).toEqual(result.verdict.conversation);
   expect(runWasStopped()).toBe(false);
-});
+  expectAssessmentBudget(result.runDir, total);
+}, 30000);
 
 test('Pi default cwd encoding fails at the real filesystem component limit', () => {
   const root = mkdtempSync(join(tmpdir(), 'pi-session-control-'));
@@ -681,7 +702,7 @@ test('conversation Windows rejection runs no setup or role', async () => {
   expect(existsSync(join(result.runDir, 'coding-agent-workdir'))).toBe(false);
 });
 
-test('a check manifest mismatch stops before assessment', async () => {
+test('a check manifest mismatch remains indeterminate with independent assessment', async () => {
   const args = setup();
   const v = await runPreparedConversation({
     ...args,
@@ -692,7 +713,8 @@ test('a check manifest mismatch stops before assessment', async () => {
     readFileSync(join(args.runDir, 'invocations.jsonl'), 'utf8')
       .trim()
       .split('\n'),
-  ).toHaveLength(1);
+  ).toHaveLength(2);
+  expect(v.gauntlet?.criteria?.length).toBeGreaterThan(0);
 });
 
 test('Codex delivery uses native cwd-bound message evidence', async () => {
@@ -993,3 +1015,35 @@ test('usage-only conversation stays indeterminate and retains incurred subject c
       .split('\n'),
   ).toHaveLength(1);
 });
+
+for (const total of ['10m', '5m'])
+  test(`assessment passes the declared ${total} budget through the process boundary`, async () => {
+    const args = setup();
+    args.maxTime = '10s';
+    const story = readFileSync(args.storyPath, 'utf8').replace(
+      'quorum_assessment_max_time: 10m',
+      `quorum_assessment_max_time: ${total}`,
+    );
+    writeFileSync(args.storyPath, story);
+    args.assessmentBudget = assessmentBudgetFromStory(story)!;
+    await runPreparedConversation(args);
+    expectAssessmentBudget(args.runDir, total);
+  }, 30000);
+
+function expectAssessmentBudget(runDir: string, total: string): void {
+  const invocation = readFileSync(join(runDir, 'invocations.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .find((row) => row.role === 'assess');
+  const roles = JSON.parse(
+    readFileSync(join(runDir, 'gauntlet-roles.json'), 'utf8'),
+  );
+  const deadlineMs =
+    Number(invocation.arguments['hard-deadline-at-ms']) -
+    Date.parse(roles.assessment.started_at);
+  const totalMs = total === '10m' ? 600000 : 300000;
+  expect(deadlineMs).toBe(totalMs);
+  expect(invocation.arguments['max-time']).toBe(`${totalMs}ms`);
+  expect(invocation.arguments['report-grace']).toBe('60000ms');
+}

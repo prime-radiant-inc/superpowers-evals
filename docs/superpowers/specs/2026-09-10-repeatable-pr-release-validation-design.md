@@ -4,6 +4,34 @@ Status: written design for Drew's review. The operator, execution, grading and
 reporting contracts were agreed in conversation. Implementation and live
 acceptance have not started under this design.
 
+### Dated execution amendment — 2026-09-10
+
+Drew amended the live validation execution counts after implementation merged:
+the current data-only templates use F28/R118, n=1 for every eligible scenario,
+harness and arm, while qualification24 and all scenario selection, exclusions,
+refs, prices and time budgets remain unchanged. The planning budget is
+approximately $500. The original 84/366 live acceptance and its statistical or
+scale claims are deferred; a reduced result supplies initial observations and
+does not satisfy those claims. No software behavior or Gauntlet contract changes.
+
+### Focused launch amendment — 2026-09-11
+
+Drew authorized launching F28 without a successful conversation-code-review
+qualification record. F28 selects no code-review scenario; the qualification
+pack covers only that scenario's obligations. Its failed Sonnet and Opus results
+remain unchanged, grounding remains mandatory for review-quality claims, and
+R118 remains held. This amends execution sequencing only.
+
+The six fused-QA scenarios and conversation-design retain their existing
+graders, rubrics and evidence requirements. Conversation-design shares the
+assessor implementation and includes unsupported-claim checks; this amendment
+does not establish independent or calibrated judgments. Report those judgments
+as uncalibrated and inspect decisive evidence before claiming an improvement or
+regression. Executable checks establish only their declared scope. Complete
+publication is not semantic qualification or completed release acceptance.
+Keep all 28 samples, frozen refs, role budgets, eight-way admission target,
+pricing and missingness policy; n=1 supports descriptive observations only.
+
 ## Purpose and success
 
 Given a Superpowers baseline and candidate, run a declared comparison across

@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -98,6 +99,7 @@ import type {
   RunError,
   RunErrorStage,
 } from '../contracts/verdict.ts';
+import { GauntletLayerSchema } from '../contracts/verdict.ts';
 import { assertCampaignCredentials } from '../credentials/check.ts';
 import {
   loadCredentialsFile,
@@ -120,10 +122,16 @@ import {
 } from '../openrouter/generations.ts';
 import { hexNonce, nowStampUtc, repoRoot } from '../paths.ts';
 import { runSetup, SetupError } from '../setup-step.ts';
-import { readQuorumMaxTime, readQuorumMode } from '../story-meta.ts';
+import {
+  type AssessmentBudget,
+  assessmentBudgetFromStory,
+  readQuorumMaxTime,
+  readQuorumMode,
+} from '../story-meta.ts';
 import { populateContextDir } from './context.ts';
 import {
   readConversationRecord,
+  regularFile,
   runPreparedConversation,
 } from './conversation.ts';
 import { RunnerError, RunStoppedError } from './errors.ts';
@@ -264,11 +272,15 @@ export function gauntletLayerFromRunDir(runDir: string): GauntletLayer | null {
     const record = data as Record<string, unknown>;
     const summary = record['summary'];
     const reasoning = record['reasoning'];
+    const criteria = GauntletLayerSchema.shape.criteria.safeParse(
+      record['criteria'],
+    );
     return {
       status: coerceGauntletStatus(record['status']),
       summary: typeof summary === 'string' ? summary : '',
       reasoning: typeof reasoning === 'string' ? reasoning : '',
       run_id: runId,
+      ...(criteria.success && criteria.data ? { criteria: criteria.data } : {}),
     };
   }
   return null;
@@ -1615,9 +1627,13 @@ async function runInnerBody(
 
   // 3. Per-scenario duration override (StoryMetaError -> setup runner error).
   let storyMaxTime: string | null;
+  let assessmentBudget: AssessmentBudget | null;
   let conversationNormalizer: 'claude' | 'codex' | 'pi' | null = null;
   try {
     storyMaxTime = readQuorumMaxTime(storyPath);
+    assessmentBudget = assessmentBudgetFromStory(
+      readFileSync(storyPath, 'utf8'),
+    );
     if (readQuorumMode(storyPath) === 'conversation') {
       if (
         os !== 'linux' ||
@@ -2045,7 +2061,7 @@ async function runInnerBody(
       ? copilotGauntletEnv(envSnapshot())
       : gauntletEnvBase(envSnapshot());
 
-  if (conversationNormalizer !== null) {
+  if (conversationNormalizer !== null && assessmentBudget !== null) {
     return runPreparedConversation({
       runDir,
       normalizationContext,
@@ -2072,6 +2088,7 @@ async function runInnerBody(
       gauntletBin: a.gauntletBin ?? 'gauntlet',
       graderModel: a.graderModel ?? GRADER_MODEL,
       maxTime: maxTime ?? '10m',
+      assessmentBudget,
       envBase: gauntletEnvBaseValue,
       shouldStop: a.shouldStop ?? (() => false),
       identity,
@@ -2269,6 +2286,23 @@ async function runInnerBody(
     launchCwd,
     normalizationContext,
   });
+
+  try {
+    for (const source of capture.sourceLogs) {
+      const path = relative(logDir, source);
+      const target = join(runDir, 'evidence/native', path);
+      const retainedSource = regularFile(logDir, path);
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(retainedSource, target);
+    }
+  } catch (error) {
+    return writeIndeterminate({
+      finalReason: `Native session retention failed: ${String(error)}`,
+      gauntlet,
+      checks: pre.records,
+      error: { stage: 'capture', message: String(error) },
+    });
+  }
 
   // Labeled Serf/OpenRouter campaigns require two independent capture proofs:
   // ATIF/obol token evidence plus metadata attesting every returned generation

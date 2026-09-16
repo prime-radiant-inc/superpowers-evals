@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import type { AtifTrajectory } from '../atif/types.ts';
+import { validateTrajectory } from '../atif/validate.ts';
 import {
   type CampaignIdentity,
   CampaignIdentitySchema,
@@ -13,6 +15,10 @@ import {
   type AttemptEvidence,
   AttemptEvidenceSchema,
 } from '../contracts/campaign/report.ts';
+import {
+  ConversationRecordSchema,
+  GauntletRolesSchema,
+} from '../contracts/conversation.ts';
 import { TokenUsageSchema } from '../contracts/economics.ts';
 import {
   CheckRecordSchema,
@@ -20,6 +26,7 @@ import {
   GauntletLayerSchema,
   GauntletProcessExitSchema,
 } from '../contracts/verdict.ts';
+import { AssessmentCompletionSchema } from '../runner/assessment-completion.ts';
 import { parseAttemptManifest } from '../runner/manifest.ts';
 import {
   readPublishedArtifact,
@@ -44,6 +51,10 @@ export function missingAttemptEvidence(
     observed_outcome: null,
     gauntlet: null,
     checks: null,
+    check_execution_complete: false,
+    conversation: null,
+    roles: null,
+    assessment_report: null,
     wall_seconds: null,
     subject_cost_usd: null,
     subject_cost_complete: false,
@@ -103,7 +114,7 @@ export function readAttemptEvidence(args: {
       })),
       manifestRef,
     ];
-    e.artifacts = refs;
+
     for (const ref of refs) {
       if (!expected.some((bound) => bound.path === ref.path))
         fail(ref.path, 'unlisted artifact reference supplies no evidence');
@@ -121,6 +132,7 @@ export function readAttemptEvidence(args: {
       }
       try {
         bodies.set(ref.path, readPublishedArtifactBytes(args.resultsRoot, ref));
+        e.artifacts.push(ref);
       } catch {
         fail(ref.path, 'artifact authentication failed');
       }
@@ -143,6 +155,12 @@ export function readAttemptEvidence(args: {
       return {};
     }
   };
+  const conversation = ConversationRecordSchema.safeParse(
+    json('conversation.json'),
+  );
+  e.conversation = conversation.success ? conversation.data : null;
+  const roles = GauntletRolesSchema.safeParse(json('gauntlet-roles.json'));
+  e.roles = roles.success ? roles.data : null;
   const v = json('verdict.json');
   if (Object.keys(v).length) {
     const identity = CampaignIdentitySchema.safeParse(v['campaign']);
@@ -166,6 +184,117 @@ export function readAttemptEvidence(args: {
     fail('gauntlet.process_exit', 'invalid settled process facts');
   const checks = z.array(CheckRecordSchema).safeParse(v['checks']);
   e.checks = checks.success ? checks.data : null;
+  e.check_execution_complete = v['error'] === null;
+  const checkBytes = bodies.get(`${runId}/evidence/checks.json`);
+  if (checkBytes) {
+    try {
+      e.checks = z
+        .array(CheckRecordSchema)
+        .parse(JSON.parse(checkBytes.toString('utf8')));
+    } catch {
+      fail('checks', 'malformed authenticated check artifact');
+    }
+  }
+  for (const path of ['trajectory.json', 'evidence/trajectory.json']) {
+    if (!bodies.has(`${runId}/${path}`)) continue;
+    try {
+      if (!validateTrajectory(json(path) as unknown as AtifTrajectory).ok)
+        throw new Error('invalid normalized trajectory');
+    } catch {
+      fail('normalized_trace', `malformed normalized trajectory: ${path}`);
+    }
+  }
+  if (object(v['error'])['stage'] === 'capture')
+    fail(
+      'normalized_trace',
+      'capture reported unavailable or defective normalization',
+    );
+  // QA terminal captures establish visible evidence availability, never a
+  // conversation endpoint. Only the bound producer stream can name captures.
+  if (!e.conversation && e.gauntlet?.run_id) {
+    try {
+      const id = e.gauntlet.run_id;
+      if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw Error('invalid QA run identity');
+      const root = `${runId}/gauntlet-agent/results/${id}`;
+      const stream = bodies.get(`${root}/run.jsonl`);
+      if (!stream) throw Error('missing QA event stream');
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(stream);
+      if (!text.endsWith('\n')) throw Error('incomplete QA event stream');
+      let captures = 0;
+      for (const line of text.trimEnd().split('\n')) {
+        const event = object(JSON.parse(line));
+        if (typeof event['type'] !== 'string') throw Error('invalid QA event');
+        if (
+          event['type'] !== 'tool_result' ||
+          event['capturePath'] === undefined
+        )
+          continue;
+        const path = event['capturePath'];
+        if (typeof path !== 'string' || !/^captures\/\d+\.ansi$/.test(path))
+          throw Error('unbound QA capture');
+        const ansi = bodies.get(`${root}/${path}`);
+        const grid = bodies.get(`${root}/${path.replace(/\.ansi$/, '.json')}`);
+        if (!ansi || !grid) throw Error('missing QA capture twin');
+        new TextDecoder('utf-8', { fatal: true }).decode(ansi);
+        z.object({
+          cells: z.array(z.array(z.object({ ch: z.string() }))),
+        }).parse(
+          JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(grid)),
+        );
+        captures++;
+      }
+      if (!captures) throw Error('no bound QA captures');
+    } catch (error) {
+      fail('visible_delivery', String(error));
+    }
+  }
+  if (e.roles) {
+    const out = e.roles.assessment.out_dir;
+    const completion = json(`${out}/assessment-completion.json`);
+    const resultBytes = bodies.get(`${runId}/${out}/result.json`);
+    const accepted =
+      resultBytes &&
+      AssessmentCompletionSchema.safeParse(completion).success &&
+      e.roles.assessment.stop_cause === null &&
+      completion['schema_version'] === 1 &&
+      completion['status'] === 'completed' &&
+      completion['run_id'] === out.split('/').at(-1) &&
+      completion['accepted_report_sha256'] ===
+        Bun.SHA256.hash(resultBytes, 'hex');
+    if (accepted) {
+      const result = json(`${out}/result.json`);
+      const layer = GauntletLayerSchema.safeParse({
+        ...result,
+        run_id: result['runId'],
+      });
+      const rows = layer.success ? layer.data.criteria : undefined;
+      const expectedStatus = rows?.some((r) => r.verdict === 'fail')
+        ? 'fail'
+        : rows?.every((r) => r.verdict === 'pass')
+          ? 'pass'
+          : 'investigate';
+      if (
+        layer.success &&
+        result['runId'] === completion['run_id'] &&
+        result['scenario'] === String(completion['run_id']).split('_')[0] &&
+        layer.data.status === expectedStatus &&
+        rows?.length &&
+        rows.every(
+          (r) =>
+            ['pass', 'fail', 'unclear'].includes(r.verdict) &&
+            r.criterion.trim().length &&
+            r.evidence.trim().length,
+        )
+      ) {
+        e.gauntlet = layer.data;
+        e.assessment_report =
+          e.artifacts.find((r) => r.path === `${runId}/${out}/result.json`) ??
+          null;
+      }
+    }
+    if (!e.assessment_report)
+      fail('assessment', 'completed accepted assessment report unavailable');
+  }
   const versions = FinalVerdictSchema.shape.provenance.safeParse(
     v['provenance'],
   );
@@ -196,8 +325,10 @@ export function readAttemptEvidence(args: {
   if (
     assessmentAccounting !== undefined &&
     object(assessmentAccounting)['complete'] !== true
-  )
+  ) {
     e.grader_cost_complete = false;
+    fail('grader_tokens', 'known subtotal only; request usage incomplete');
+  }
   const usageRaw = json('coding-agent-token-usage.json');
   const sanitizedUsage = {
     ...usageRaw,
@@ -330,4 +461,167 @@ export function readBlockValidity(args: {
       ],
     };
   }
+}
+
+export type ObligationObservation = {
+  id: string;
+  verdict: 'pass' | 'fail' | 'unclear' | null;
+  evidence: ArtifactRef[];
+};
+/** Each obligation consumes only its declared sources; accepted prose is never reconstructed from partial output. */
+export function measureAttempt(
+  e: AttemptEvidence | undefined,
+  requirements:
+    | import('../contracts/campaign/measurement.ts').ScenarioMeasurement
+    | undefined,
+): {
+  interaction: ObligationObservation;
+  checks: ObligationObservation[];
+  criteria: ObligationObservation[];
+} {
+  if (e && !e.publication_valid) e = undefined;
+  const refs = e?.artifacts ?? [];
+  const manifests = refs.filter(
+    (r) => r.path.split('/').length === 2 && r.path.endsWith('/manifest.json'),
+  );
+  const runRoot =
+    manifests.length === 1 ? manifests[0]?.path.split('/')[0] : undefined;
+  const supporting = (path: string) =>
+    runRoot ? refs.filter((r) => r.path === `${runRoot}/${path}`) : [];
+  const checksEvidence = supporting('evidence/checks.json').length
+    ? supporting('evidence/checks.json')
+    : supporting('verdict.json');
+  const visible =
+    e?.conversation?.status === 'completed' && e.conversation.evidence
+      ? supporting(e.conversation.evidence.path)
+      : [];
+  const interaction: ObligationObservation = {
+    id: 'interaction',
+    verdict: visible.length ? 'pass' : null,
+    evidence: visible.length
+      ? [...supporting('conversation.json'), ...visible]
+      : [],
+  };
+  const artifactClass = (
+    kind: import('../contracts/campaign/measurement.ts').ScenarioMeasurement['criteria'][number]['required_artifact_classes'][number],
+  ): ArtifactRef[] => {
+    const matches = (path: string) =>
+      kind === 'normalized_trace'
+        ? path === `${runRoot}/trajectory.json` ||
+          path === `${runRoot}/evidence/trajectory.json`
+        : kind === 'native_session'
+          ? path.startsWith(`${runRoot}/evidence/native/`)
+          : kind === 'output'
+            ? path.startsWith(`${runRoot}/evidence/output/`) ||
+              path.startsWith(`${runRoot}/coding-agent-workdir/`)
+            : false;
+    if (kind === 'visible_delivery') {
+      if (e?.missingness.some((m) => m.field === kind)) return [];
+      if (visible.length) return visible;
+      if (e?.conversation || !e?.gauntlet?.run_id) return [];
+      const root = `${runRoot}/gauntlet-agent/results/${e.gauntlet.run_id}`;
+      return refs.filter(
+        (r) =>
+          r.path === `${root}/run.jsonl` ||
+          r.path.startsWith(`${root}/captures/`),
+      );
+    }
+    if (kind === 'check_dispositions') return e?.checks ? checksEvidence : [];
+    if (e?.missingness.some((m) => m.field === kind || matches(m.field)))
+      return [];
+    return refs.filter((r) => matches(r.path));
+  };
+  const remainingChecks = new Set(e?.checks ?? []);
+  const checks = [...(requirements?.checks ?? [])]
+    .sort((a, b) => Number(a.args === null) - Number(b.args === null))
+    .flatMap((c) => {
+      const matching = [...remainingChecks]
+        .filter(
+          (r) =>
+            r.phase === c.phase &&
+            r.check === c.check &&
+            r.negated === c.negated &&
+            (c.args === null ||
+              jcsCanonicalize(r.args) === jcsCanonicalize(c.args)),
+        )
+        .slice(0, c.count);
+      for (const record of matching) remainingChecks.delete(record);
+      return Array.from(
+        { length: c.count },
+        (_, index): ObligationObservation => {
+          const record = matching[index];
+          // Current emitters classify crashes. Retained false rows without that fact
+          // cannot establish a behavioral failure in an independently measured check.
+          const verdict =
+            record &&
+            record.checker_status !== 'errored' &&
+            (record.passed ||
+              record.checker_status === 'completed' ||
+              e?.check_execution_complete) &&
+            (c.authority.kind !== 'process_check' ||
+              artifactClass('normalized_trace').length > 0)
+              ? record.passed
+                ? 'pass'
+                : 'fail'
+              : null;
+          return {
+            id: `check:${c.ordinal}`,
+            verdict,
+            evidence: verdict ? checksEvidence : [],
+          };
+        },
+      );
+    });
+  const criteria = (requirements?.criteria ?? []).map(
+    (c): ObligationObservation => {
+      const row = e?.gauntlet?.criteria?.[c.ordinal - 1];
+      const dependencies = c.required_artifact_classes.map(artifactClass);
+      const checkDependenciesAvailable =
+        !c.required_artifact_classes.includes('check_dispositions') ||
+        (c.check_refs.length > 0 &&
+          c.check_refs.every((ref) => {
+            const records = checks.filter(
+              (r) => r.id === `check:${ref.ordinal}`,
+            );
+            return (
+              records.length > 0 && records.every((r) => r.verdict !== null)
+            );
+          }));
+      const accepted =
+        requirements?.mode !== 'conversation' ||
+        (e?.assessment_report !== null && e?.assessment_report !== undefined);
+      // Native QA rows are ordered short restatements. Their complete count
+      // binds ordinals; conversation assessment supplies canonical full text.
+      const criterionBound =
+        requirements?.mode === 'qa'
+          ? e?.gauntlet?.criteria?.length === requirements.criteria.length
+          : row?.criterion === c.text;
+      const verdict =
+        accepted &&
+        checkDependenciesAvailable &&
+        row !== undefined &&
+        criterionBound &&
+        ['pass', 'fail', 'unclear'].includes(row.verdict) &&
+        row.evidence.trim().length > 0 &&
+        dependencies.every((r) => r.length > 0)
+          ? (row.verdict as 'pass' | 'fail' | 'unclear')
+          : null;
+      return {
+        id: `${requirements?.rubric_sha256}:${c.ordinal}`,
+        verdict,
+        evidence: verdict
+          ? [
+              ...(e?.assessment_report
+                ? [e.assessment_report]
+                : supporting('verdict.json')),
+              ...dependencies.flat(),
+            ]
+          : [],
+      };
+    },
+  );
+  checks.sort(
+    (a, b) => Number(a.id.split(':')[1]) - Number(b.id.split(':')[1]),
+  );
+  return { interaction, checks, criteria };
 }
