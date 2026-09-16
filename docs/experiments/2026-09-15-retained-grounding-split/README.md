@@ -1,6 +1,8 @@
 # Retained grounding split experiment — 2026-09-15
 
-**Status: prepared; no provider calls or subject executions launched.**
+**Status: live experiment launched.** See [the run record](results.md) for current
+job identities, outcomes and accounting. The protocol and setup files remain
+the original frozen preparation records.
 
 ## Question and design
 
