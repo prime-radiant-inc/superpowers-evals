@@ -21,7 +21,10 @@ async function waitFor(
 ): Promise<void> {
   const deadline = Date.now() + 10_000;
   while (!predicate()) {
-    if (child?.exitCode !== null || child.signalCode !== null) {
+    if (
+      child !== undefined &&
+      (child.exitCode !== null || child.signalCode !== null)
+    ) {
       throw new Error(`${label}: CLI exited before readiness`);
     }
     if (Date.now() >= deadline) throw new Error(`${label}: timed out`);
