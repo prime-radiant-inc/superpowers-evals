@@ -589,6 +589,9 @@ export const EXPOSURE_DERIVATIONS: Record<
   antigravity: (text) => jsonlTimePointsMs(text, (r) => r['created_at']),
   claude: stepTimestampsVia('claude'),
   codex: stepTimestampsVia('codex'),
+  // DSH's normalizer preserves the native epoch-ms `time` stamps, so the
+  // trajectory derivation applies unchanged.
+  dsh: stepTimestampsVia('dsh'),
   // Copilot: the copilot normalizer carries no timestamps and no
   // repo-verifiable events.jsonl time field exists, so the derivation is
   // fail-closed BY CONSTRUCTION — no stamps, ever; the terminal decision

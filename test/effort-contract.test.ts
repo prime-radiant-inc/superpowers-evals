@@ -29,6 +29,14 @@ test('claude accepts low through max and refuses minimal', () => {
   );
 });
 
+test('dsh accepts the two efforts its provider patch declares', () => {
+  expect(effortRefusal('dsh', 'high')).toBeNull();
+  expect(effortRefusal('dsh', 'max')).toBeNull();
+  expect(effortRefusal('dsh', 'low')).toBe(
+    'harness dsh does not accept effort low (accepts high, max)',
+  );
+});
+
 test('a family without an effort control refuses every level', () => {
   expect(effortRefusal('pi', 'high')).toBe('harness pi has no effort control');
 });

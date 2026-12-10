@@ -98,7 +98,8 @@ Note: a subscription has usage caps sized for interactive use — high-concurren
 `run-all` batches can hit them, so the API key remains the better fit for heavy load.
 
 Agent names are `claude`, `codex`, `antigravity`, `gemini`, `kimi`,
-`opencode`, `pi`, and `copilot`. Not every scenario is valid for every agent.
+`opencode`, `pi`, `copilot`, and `dsh`. Not every scenario is valid for every
+agent.
 
 **BREAKING (credential axis)**: `claude-haiku` and `claude-sonnet` are no
 longer separate agent names. To run the Claude harness against Sonnet or Haiku:
@@ -306,7 +307,7 @@ messages.
 |---|---|---|
 | **Gauntlet** | General-purpose QA framework; the `gauntlet` CLI. A black-box tester. | repo `github.com/prime-radiant-inc/gauntlet`; on `PATH` as `gauntlet` (via `bun link` or `GAUNTLET_ROOT`) |
 | **Gauntlet-Agent** | The LLM *inside* Gauntlet that drives the Coding-Agent and self-grades against the story's ACs. | model e.g. `claude-sonnet-4-6`; event stream → `<run>/gauntlet-agent/results/<runId>/run.jsonl`; verdict → `result.{json,md}` |
-| **Coding-Agent** | The agent under test — the SUT. Instances: **Claude**, **Codex**, **Antigravity**, **Gemini**, **Kimi**, **OpenCode**, **Pi**, **Copilot**. | config + session log under its throwaway `$HOME` at `<run>/home/…`; the files it writes → `<run>/coding-agent-workdir/` |
+| **Coding-Agent** | The agent under test — the SUT. Instances: **Claude**, **Codex**, **Antigravity**, **Gemini**, **Kimi**, **OpenCode**, **Pi**, **Copilot**, **DSH**. | config + session log under its throwaway `$HOME` at `<run>/home/…`; the files it writes → `<run>/coding-agent-workdir/` |
 | **Quorum** | The TypeScript/Bun wrapper. Owns setup, Coding-Agent adaptation, deterministic checks, and the final verdict. | repo `superpowers-evals/src/`; `<run>/verdict.json` |
 
 A run involves **two** LLMs — the **Gauntlet-Agent** (QA tester) and the
@@ -537,7 +538,9 @@ src/
   agents/               per-Coding-Agent provisioning (resolveAgent dispatch)
     index.ts              agent registry + dispatch (incl. the inline Claude/Default adapters)
     command-runner.ts     injectable subprocess seam (live CLIs faked in tests)
-    <agent>.ts            codex/gemini/kimi/opencode/pi/copilot/antigravity adapters
+    <agent>.ts            codex/gemini/kimi/opencode/pi/copilot/antigravity/dsh adapters
+    <agent>-capture.ts    post-run session export for harnesses whose store is not plain JSONL
+                          (opencode, hermes, dsh)
   normalize/            session-log → normalized tool-call trace, one module per dialect
   capture/              session-log snapshot/diff + tool-call capture + token usage; cwd-filter
   obol/                 obol cost estimation (session-log + gauntlet sidecar)

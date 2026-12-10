@@ -1,0 +1,29 @@
+name: dsh
+runtime_family: dsh
+# Resolved via Bun.which, with a DSH_BINARY override for hosts where the CLI is
+# not on PATH (DSH ships as a desktop app whose binary lives inside the bundle).
+# The adapter returns the resolved absolute path as $DSH_BINARY, which the
+# launcher execs — so launch-time PATH is irrelevant (same contract as kimi).
+binary: dsh
+# DSH keeps its profiles, provider registry, plugin store and session store
+# under ~/.dsh; quorum's $HOME pinning lands all of it inside the throwaway run
+# home, so no host profile, model default or prior session is read.
+home_config_subdir: ".dsh"
+# DSH stores each session as a zstd-compressed JSONL file under
+# ~/.dsh/sessions/<encoded-cwd>/<session-id>/session.v4.jsonl.zstd, which the
+# generic snapshot/diff capture cannot read. The runner decompresses every NEW
+# session post-run via src/agents/dsh-capture.ts into this dir as
+# `<session-id>.jsonl`, matching the format src/normalize/dsh.ts parses.
+session_log_dir: "${QUORUM_AGENT_HOME}/.dsh/sessions-export"
+session_log_glob: "session-*.jsonl"
+normalizer: dsh
+# The credential's own api_key_env is what the runner preflights; the adapter
+# re-exports that key to DSH_API_KEY inside the isolated home, so this list
+# stays empty and no DSH-specific key is required on the host.
+required_env: []
+max_time: 10m
+# DSH's provider patch speaks the OpenAI chat protocol, so the default
+# credential is the same openai-chat GLM endpoint pi/opencode use. Alternatives
+# via --credential (any openai-chat api-key credential with a base_url).
+default_credential: openrouter_glm_5_2
+os_support: [linux]
