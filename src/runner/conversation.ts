@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
+import { DshCaptureError, exportDshSessions } from '../agents/dsh-capture.ts';
 import type { SuperpowersSpec } from '../agents/superpowers.ts';
 import {
   captureTokenUsage,
@@ -60,11 +61,15 @@ export type PreparedConversation = {
   runHomeDir: string;
   configDir: string;
   codingAgent: string;
-  normalizer: 'claude' | 'codex' | 'pi';
+  normalizer: 'claude' | 'codex' | 'pi' | 'dsh';
   normalizationContext?: AtifNormalizationContext | undefined;
   logDir: string;
   logGlob: string;
   snapshot: ReturnType<typeof snapshotDir>;
+  // Session ids already present in the agent home before the run, for harnesses
+  // whose session store must be exported post-run (dsh). Absent for every
+  // normalizer that writes plain JSONL the snapshot/diff path already reads.
+  sessionSnapshot?: ReadonlySet<string> | undefined;
   checksSh: string;
   checksRepoRoot: string;
   preRecords: CheckRecord[];
@@ -336,6 +341,22 @@ async function runConversation(a: PreparedConversation): Promise<FinalVerdict> {
       );
     conversation = retainConversationRecord(a.runDir, conversation);
     stage = 'capture';
+    // dsh stores its sessions zstd-compressed, so decompress the NEW ones into
+    // the file-diffed log dir before the snapshot/diff capture below reads it.
+    if (a.normalizer === 'dsh' && a.sessionSnapshot !== undefined) {
+      try {
+        exportDshSessions({
+          dshHome: a.configDir,
+          exportDir: a.logDir,
+          snapshot: new Set(a.sessionSnapshot),
+        });
+      } catch (e: unknown) {
+        if (e instanceof DshCaptureError) {
+          return fail('capture', `DSH session export failed: ${e.message}`);
+        }
+        throw e;
+      }
+    }
     const capture = captureToolCalls({
       logDir: a.logDir,
       logGlob: a.logGlob,

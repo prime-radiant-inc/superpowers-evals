@@ -158,6 +158,7 @@ const CWD_FILTERS: Readonly<
   Record<string, (paths: string[], targetCwd: string) => string[]>
 > = {
   codex: filterCodexLogsByCwd,
+  dsh: filterPiLogsByCwd,
   pi: filterPiLogsByCwd,
   kimi: filterKimiLogsByCwd,
 };

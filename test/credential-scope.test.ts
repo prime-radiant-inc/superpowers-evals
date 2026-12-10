@@ -109,6 +109,7 @@ describe('agent-to-family mapping', () => {
       claude: 'claude',
       codex: 'codex',
       copilot: 'copilot',
+      dsh: 'dsh',
       gemini: 'gemini',
       hermes: 'hermes',
       kimi: 'kimi',
@@ -255,6 +256,9 @@ const DELIVERY_TABLE: readonly ExpectedDelivery[] = [
   // hermes: every corpus credential declares api_key_env (no conventional).
   envRow('hermes', 'hermes', 'openrouter_glm_5_2', 'OPENROUTER_API_KEY'),
   envRow('hermes', 'hermes', 'openrouter_hermes4', 'OPENROUTER_API_KEY'),
+  // dsh: the provider patch speaks openai-chat, so the same openai-chat
+  // OpenRouter credential is compatible and declares its own api_key_env.
+  envRow('dsh', 'dsh', 'openrouter_glm_5_2', 'OPENROUTER_API_KEY'),
   // copilot: ordered GitHub token sources into one destination.
   copilotRow('copilot_default'),
   copilotRow('copilot_gpt56_sol'),
@@ -371,6 +375,7 @@ describe('default resolution', () => {
     claude: 'opus_bedrock',
     codex: 'codex_sub',
     copilot: 'copilot_default',
+    dsh: 'openrouter_glm_5_2',
     gemini: 'gemini_default',
     hermes: 'openrouter_glm_5_2',
     kimi: 'kimi_default',

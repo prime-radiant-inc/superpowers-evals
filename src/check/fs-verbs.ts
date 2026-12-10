@@ -1046,7 +1046,15 @@ const BOOTSTRAP_DELEGATES: Record<string, BootstrapVerb> = {
   opencode: verbOpencodePluginInstalled,
 };
 
-const BOOTSTRAP_NO_CHECK = new Set(['claude', 'claude-windows', 'pi', 'serf']);
+const BOOTSTRAP_NO_CHECK = new Set([
+  'claude',
+  'claude-windows',
+  'pi',
+  'serf',
+  // DSH stages no superpowers plugin (its adapter refuses superpowers: root),
+  // so its bootstrap is proven behaviorally like claude/pi/serf.
+  'dsh',
+]);
 
 export function verbBootstrapInstalled(
   args: string[],

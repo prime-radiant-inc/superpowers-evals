@@ -254,6 +254,9 @@ const DELIVERY_BY_FAMILY: Readonly<
     subscription: () => mountOnly({ kind: 'codex', mountName: 'codex' }),
   },
   copilot: { oauth: copilotOAuth },
+  // DSH's adapter resolves its key through resolveApiKey(credential,
+  // 'DSH_COMATE_API_KEY'), so the audited channel is the plain api-key one.
+  dsh: { 'api-key': apiKey },
   fake: { 'api-key': apiKey },
   gemini: { 'api-key': geminiApiKey, oauth: geminiOAuth },
   hermes: { 'api-key': apiKey },

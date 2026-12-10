@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# quorum DSH launcher: a small read/eval loop over the official headless CLI.
+# Enter a task, then an empty line to submit. /exit leaves the loop.
+#
+# Session capture is NOT handled here: quorum's DSH export decompresses every new
+# session under $DSH_HOME/sessions into the file-diffed session-log dir after
+# gauntlet exits. This launcher only drives DSH and records the session id so a
+# follow-up message resumes the same session.
+set -euo pipefail
+cd "$QUORUM_AGENT_CWD" || { echo "launch-agent: cannot cd to $QUORUM_AGENT_CWD" >&2; exit 1; }
+DSH_HOME="$QUORUM_AGENT_HOME/.dsh"
+export DSH_HOME
+# shellcheck source=/dev/null
+. "$DSH_HOME/dsh-api.env"
+mkdir -p "$DSH_HOME"
+: "${DSH_API_KEY:?dsh-api.env did not provide DSH_API_KEY}"
+
+run_dsh() {
+  local prompt="$1"
+  local args=(headless --patch "$DSH_HOME/dsh-provider.patch.yml" --json --approval-policy never)
+  if [[ -s "$DSH_HOME/last-session-id" ]]; then
+    args+=(--session-id "$(cat "$DSH_HOME/last-session-id")")
+  fi
+  env -i \
+    "PATH=${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}" \
+    "TERM=${TERM:-xterm-256color}" \
+    "LANG=${LANG:-C.UTF-8}" \
+    $QUORUM_HOME_ENV \
+    DSH_HOME="$DSH_HOME" \
+    DSH_API_KEY="$DSH_API_KEY" \
+    $DSH_BINARY "${args[@]}" "$prompt" | tee "$DSH_HOME/last-headless-events.jsonl"
+
+  local session_id
+  session_id="$(python3 -c 'import json,sys
+for line in sys.stdin:
+    if not line.strip(): continue
+    row=json.loads(line)
+    if row.get("type")=="session":
+        print(row["sessionId"]); break' < "$DSH_HOME/last-headless-events.jsonl")"
+  [[ -n "$session_id" ]] || { echo 'launch-agent: no DSH session id in events' >&2; return 1; }
+  printf '%s\n' "$session_id" > "$DSH_HOME/last-session-id"
+}
+
+printf 'DSH headless target. Enter task text, then an empty line to submit. /exit to quit.\n'
+while true; do
+  printf 'dsh> '
+  IFS= read -r first || break
+  [[ "$first" == '/exit' ]] && break
+  text="$first"
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && break
+    text+=$'\n'"$line"
+  done
+  [[ -z "${text//[[:space:]]/}" ]] && continue
+  run_dsh "$text"
+done
