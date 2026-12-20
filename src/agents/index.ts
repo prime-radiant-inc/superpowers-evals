@@ -22,6 +22,7 @@ import { WindowsClaudeAgent } from './claude-windows.ts';
 import { CodexAgent } from './codex.ts';
 import type { CommandRunner } from './command-runner.ts';
 import { CopilotAgent } from './copilot.ts';
+import { DshAgent } from './dsh.ts';
 import { GeminiAgent } from './gemini.ts';
 import { HermesAgent } from './hermes.ts';
 import { KimiAgent } from './kimi.ts';
@@ -393,6 +394,7 @@ const CUSTOM_AGENTS: Readonly<
   kimi: (config) => new KimiAgent(config),
   antigravity: (config) => new AntigravityAgent(config),
   serf: (config) => new SerfAgent(config),
+  dsh: (config) => new DshAgent(config),
 };
 
 /** Per-family superpowers mode capability. Absence means unsupported —

@@ -22,6 +22,7 @@ artifacts without checking them first.
 | `opencode` | OpenCode CLI | `SUPERPOWERS_ROOT`; provider credentials for the selected OpenCode model |
 | `pi` | Pi CLI, `pi` | default credential `openrouter_glm_5_2` uses `OPENROUTER_API_KEY`; custom API-key auth uses `PI_PROVIDER`, `PI_MODEL`, and `PI_API_KEY`; Pi OAuth login remains opt-in; `SUPERPOWERS_ROOT` |
 | `copilot` | GitHub Copilot CLI, `copilot` | `SUPERPOWERS_ROOT`, plus `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, GitHub CLI auth, or `COPILOT_PROVIDER_BASE_URL` |
+| `dsh` | DeepSeek Harness CLI, `dsh` (desktop bundle; no `npm` package) | `SUPERPOWERS_ROOT`; the default credential `openrouter_glm_5_2` uses `OPENROUTER_API_KEY` |
 
 To run the Claude harness against Sonnet or Haiku, use `--credential` (the
 `claude-haiku` and `claude-sonnet` agent names were removed in favor of the
@@ -444,6 +445,77 @@ Do not use `copilot plugin list` as the validation source; currently it reports
 no plugins for the staged root. Behavioral validation comes from native `Skill`
 rows in `trajectory.json`.
 
+### DSH
+
+DSH ships as a desktop app whose CLI is the `dsh` binary inside the bundle, so
+there is no `npm install -g` step. The target's `binary` is the bare command
+name; `resolveDshBinary` looks it up on `PATH` and returns the resolved absolute
+path the launcher execs. On a host where the CLI is not on `PATH`, point
+`DSH_BINARY` at it — the override accepts either a command name or a path:
+
+```bash
+export DSH_BINARY=/path/to/dsh
+```
+
+On macOS the binary lives under the app bundle's `Contents/Resources/runtime/cli/bin/`;
+elsewhere, wherever the install placed it.
+
+The adapter seeds `<run>/home/.dsh` and writes two files there:
+
+```text
+<run>/home/.dsh/dsh-api.env              chmod-0600, exports DSH_API_KEY
+<run>/home/.dsh/dsh-provider.patch.yml   chmod-0600, the per-run provider overlay
+```
+
+The patch declares one provider built from the selected credential (`base_url`,
+`model`, and the credential's `compat` hints) and pins the agent's default
+model to it, so a run never reads the host's provider registry or model
+defaults. The credential's own `api_key_env` is what the runner preflights; the
+adapter re-exports that value as `DSH_API_KEY`, which is the only key name the
+patch and the launcher's `env -i` wall carry. A credential with
+`auth: api-key` but no `api_key_env` fails closed at provisioning — DSH has no
+conventional key env of its own.
+
+Provisioning runs an **auth preflight** before anything else: one headless turn
+in its OWN throwaway home (never the run's home, so the preflight session can
+never reach the capture diff), asserting a completed `final` event and a session
+file under the pinned `DSH_HOME`. A bad key, a broken patch or a wrong route
+therefore fails at setup instead of after the gauntlet has spent tokens.
+
+Only `openai-chat` api-key credentials with a `base_url` are accepted; anything
+else raises a `ProvisionError` before launch. `superpowers: root` is refused
+outright: this target stages no plugin, so its bootstrap is proven behaviorally
+by `scenarios/dsh-bootstrap`.
+
+Effort: the patch declares `reasoningEfforts: { high, max }`, so
+`EFFORT_LEVELS_BY_FAMILY` admits exactly those two for `dsh`; every other level
+is refused with the accepted list. An absent `--effort` writes `high`.
+
+DSH stores every session as a zstd-compressed JSONL file, which the generic
+snapshot/diff capture cannot parse:
+
+```text
+<run>/home/.dsh/sessions/<encoded-cwd>/<session-id>/session.v4.jsonl.zstd
+<run>/home/.dsh/sessions-export/<session-id>.jsonl
+<run>/home/.dsh/sessions-export/dsh-session-export-manifest.json
+<run>/trajectory.json
+```
+
+`src/agents/dsh-capture.ts` decompresses each session that appeared during the
+run into the `sessions-export` dir, named after its session id so a multi-turn
+run's sessions never collide. The launcher does no projection of its own.
+
+DSH names its tools in lowercase (`bash`, `read`, `write`, `skill`, `subagent`,
+…). `src/normalize/dsh.ts` maps them to the canonical names the transcript
+detectors match (`Bash`, `Read`, `Write`, `Skill`, `Agent`) and renames the
+`skill` tool's `name` argument to `skill`; unmapped DSH tools pass through
+unchanged. A scenario's `check-transcript` therefore reads canonical names.
+
+The headless build is not a full-screen TUI: its stdout is the JSONL event
+stream. The launcher wraps it in a read/eval loop — enter the task text, then
+one empty line to submit, `/exit` to finish — and resumes the same session id
+on later input.
+
 ## Troubleshooting
 
 Start every non-passing run with:
@@ -461,5 +533,6 @@ For agent-specific failures:
 - OpenCode: confirm `opencode --version`, confirm provider auth with the one-shot preflight, inspect staged plugin files, the session export manifest, and `trajectory.json`.
 - Pi: confirm `pi --version`, confirm `pi-subagents` exists under `npm root -g`, inspect `pi.env`, `auth.json`, raw sessions, and `trajectory.json`.
 - Copilot: confirm `copilot --version`, confirm auth source availability, inspect staged plugin files, expected session-state events, and `trajectory.json`.
+- DSH: confirm `dsh --version` (or `DSH_BINARY --version`), confirm the credential's `api_key_env` is set, inspect `dsh-api.env`, `dsh-provider.patch.yml`, the session export manifest, and `trajectory.json`. A `dsh auth preflight ...` failure means the credential, patch or route is wrong — it fails at setup, before any gauntlet spend. A `native conversation capture unavailable` verdict means the export decompressed nothing — check the manifest's `matched_ids`.
 - Gemini: inspect extension files, raw chats, and `trajectory.json`; extension linking alone is not behavior.
 - Kimi: inspect the local-path plugin entry, raw `wire.jsonl`, and `trajectory.json`; treat raw wire logs as sensitive.

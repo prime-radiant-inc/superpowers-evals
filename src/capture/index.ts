@@ -17,6 +17,7 @@ import { normalizeCodex } from '../normalize/codex.ts';
 import type { AtifNormalizationContext } from '../normalize/context.ts';
 import { normalizeCopilot } from '../normalize/copilot.ts';
 import { normalizeCursor } from '../normalize/cursor.ts';
+import { normalizeDsh } from '../normalize/dsh.ts';
 import { normalizeGemini } from '../normalize/gemini.ts';
 import { normalizeGoose } from '../normalize/goose.ts';
 import { normalizeHermes } from '../normalize/hermes.ts';
@@ -56,6 +57,7 @@ export const ATIF_NORMALIZERS: Record<string, AtifNormalizer> = {
     normalizeCodex(raw, version, onMalformedLine),
   copilot: normalizeCopilot,
   cursor: normalizeCursor,
+  dsh: normalizeDsh,
   gemini: normalizeGemini,
   goose: normalizeGoose,
   hermes: normalizeHermes,

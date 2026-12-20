@@ -66,6 +66,11 @@ const INTENTIONAL_PINNED_SCENARIOS = new Set<string>([
   // later turn); other harnesses re-inject or use context files, so the
   // two-turn premise is hermes-specific for now.
   'superpowers-bootstrap-persistence',
+  // DSH target bootstrap: pinned to dsh because the scenario proves the DSH
+  // headless target's per-run provider patch works end to end (read + write +
+  // read-back through the canonical tool names). Its launcher protocol and
+  // session export are DSH-specific, so no other harness is covered by it.
+  'dsh-bootstrap',
 ]);
 
 test('Serf builder scenario pins its exact content-addressed source pair', () => {

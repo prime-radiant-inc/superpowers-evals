@@ -497,6 +497,13 @@ test('per-harness exposure derivations: every live harness parses its real sessi
       path: fixture('serf-real-trajectory.json'),
       expected: Date.parse('2026-06-22T17:22:35Z'),
     },
+    {
+      // DSH rows carry numeric epoch-ms `time`; the normalizer converts the
+      // first user message's stamp to the step timestamp.
+      agent: 'dsh',
+      path: fixture('dsh-real-session.jsonl'),
+      expected: Date.parse('2026-12-10T13:35:28.159Z'),
+    },
   ];
   for (const c of cases) {
     const probe = exposureProbeForAgent(c.agent);

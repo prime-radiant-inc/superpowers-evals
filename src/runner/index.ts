@@ -33,6 +33,11 @@ import {
   copilotGauntletEnv,
   scanCopilotSecretLeaks,
 } from '../agents/copilot.ts';
+import {
+  DshCaptureError,
+  exportDshSessions,
+  snapshotDshSessions,
+} from '../agents/dsh-capture.ts';
 import { geminiAuthType } from '../agents/gemini.ts';
 import {
   exportHermesSessions,
@@ -1061,6 +1066,24 @@ export function kimiLaunchSubstitutions(
   };
 }
 
+// The dsh launch-agent substitution, derived from DshAgent.provision's extra-env
+// map ($DSH_BINARY). The dsh-context launcher execs $DSH_BINARY unquoted under
+// `set -u`, so the value is pre-quoted here. Required: a dsh run reaching context
+// setup without it is a setup-stage invariant failure — without it the launcher
+// would carry an unresolved placeholder and abort under `set -u`.
+export function dshLaunchSubstitutions(
+  extraEnv: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const binary = extraEnv['DSH_BINARY'];
+  if (binary === undefined) {
+    throw new RunnerError(
+      'dsh provisioning missing DSH_BINARY before context setup',
+      'setup',
+    );
+  }
+  return { $DSH_BINARY: shellSingleQuote(binary) };
+}
+
 // Per-run throwaway $HOME for the coding agent under test (spec
 // docs/superpowers/specs/2026-06-15-per-run-home-isolation.md). Every coding
 // agent runs with HOME and the XDG base dirs pinned under <runDir>/home so it
@@ -1237,7 +1260,10 @@ export async function runScenario(
   // bytes the run did. Stays null when a run fails before reaching the load
   // (early guards); it is never read late.
   const expectedChecksCache: ExpectedChecksCache = { manifest: null };
-  const runAgentCache: RunAgentConfigCache = { config: null };
+  const runAgentCache: RunAgentConfigCache = {
+    config: null,
+    resolvedBinary: null,
+  };
   try {
     // Freeze the parsed credentials before selecting the named credential. This
     // makes direct runs reproducible and ensures later runner code never
@@ -1321,7 +1347,9 @@ export async function runScenario(
   mkdirSync(provenanceRunHome, { recursive: true });
   const provenance = collectProvenance({
     repoRoot: repoRoot(),
-    agentBinary: agentRunnable ? (runAgentCache.config?.binary ?? null) : null,
+    agentBinary: agentRunnable
+      ? (runAgentCache.resolvedBinary ?? runAgentCache.config?.binary ?? null)
+      : null,
     runHomeDir: provenanceRunHome,
     superpowers: a.superpowers,
     gauntletBinary: a.gauntletBin,
@@ -1415,6 +1443,11 @@ interface ExpectedChecksCache {
 // binary name.
 interface RunAgentConfigCache {
   config: AgentConfig | null;
+  // The absolute binary path an adapter resolved at provision time, when it
+  // resolves one (dsh's DSH_BINARY override / PATH lookup). The provenance
+  // version probe prefers it over the YAML's bare `binary` name. Null for every
+  // adapter that launches the YAML name directly.
+  resolvedBinary: string | null;
 }
 
 // The context dir an agent installs into <runDir>/gauntlet-agent/context/.
@@ -1628,7 +1661,7 @@ async function runInnerBody(
   // 3. Per-scenario duration override (StoryMetaError -> setup runner error).
   let storyMaxTime: string | null;
   let assessmentBudget: AssessmentBudget | null;
-  let conversationNormalizer: 'claude' | 'codex' | 'pi' | null = null;
+  let conversationNormalizer: 'claude' | 'codex' | 'pi' | 'dsh' | null = null;
   try {
     storyMaxTime = readQuorumMaxTime(storyPath);
     assessmentBudget = assessmentBudgetFromStory(
@@ -1637,13 +1670,16 @@ async function runInnerBody(
     if (readQuorumMode(storyPath) === 'conversation') {
       if (
         os !== 'linux' ||
-        !['claude', 'codex', 'pi'].includes(cfg.runtime_family ?? cfg.name) ||
+        !['claude', 'codex', 'pi', 'dsh'].includes(
+          cfg.runtime_family ?? cfg.name,
+        ) ||
         (cfg.normalizer !== 'claude' &&
           cfg.normalizer !== 'codex' &&
-          cfg.normalizer !== 'pi')
+          cfg.normalizer !== 'pi' &&
+          cfg.normalizer !== 'dsh')
       ) {
         throw new RunnerError(
-          'conversation mode supports only Linux Claude, Codex, and Pi',
+          'conversation mode supports only Linux Claude, Codex, Pi, and DSH',
           'setup',
         );
       }
@@ -1769,6 +1805,10 @@ async function runInnerBody(
   // provision that THROWS after writing the secret file is the one window not
   // covered here.
   cleanupDirs.push(...runtimeCleanupDirs(provisionEnv));
+  // DSH resolves its binary at provision time (DSH_BINARY override, else PATH),
+  // so the version probe must read the RESOLVED path, not the YAML's bare name —
+  // otherwise a host-side run through DSH_BINARY records a null agent_cli_version.
+  runAgentCache.resolvedBinary = provisionEnv['DSH_BINARY'] ?? null;
   // Graceful stop, setup boundary: a stop recorded before setup.sh runs
   // means the run (and any spend behind it) never starts.
   if (await stopRequested(a)) throw new RunStoppedError();
@@ -1906,6 +1946,15 @@ async function runInnerBody(
     }
   }
 
+  // DSH stores each session as a zstd-compressed JSONL file under
+  // <configDir>/sessions/<encoded-cwd>/<id>/, so the generic snapshot/diff path
+  // cannot read it. Snapshot the pre-existing session ids before the run; the
+  // post-run export decompresses the NEW ones into the file-diffed log dir.
+  let dshSessionSnapshot = new Set<string>();
+  if (cfg.normalizer === 'dsh') {
+    dshSessionSnapshot = snapshotDshSessions(configDir);
+  }
+
   const snapshot = snapshotDir(logDir, cfg.session_log_glob);
 
   // Populate <runDir>/gauntlet-agent/context/ with the per-agent HOWTO +
@@ -1983,6 +2032,9 @@ async function runInnerBody(
     const codexEnvFile = join(configDir, 'codex-api.env');
     substitutions['$CODEX_ENV_FILE'] = codexEnvFile;
     substitutions['$CODEX_ENV_FILE_SH'] = shellSingleQuote(codexEnvFile);
+  }
+  if (cfg.name === 'dsh') {
+    Object.assign(substitutions, dshLaunchSubstitutions(provisionEnv));
   }
   if (family === 'serf') {
     const serfModel = resolvedCredential?.model ?? cfg.model ?? '';
@@ -2077,6 +2129,9 @@ async function runInnerBody(
       logDir,
       logGlob: cfg.session_log_glob,
       snapshot,
+      ...(cfg.normalizer === 'dsh'
+        ? { sessionSnapshot: dshSessionSnapshot }
+        : {}),
       checksSh,
       checksRepoRoot,
       preRecords: [...pre.records],
@@ -2229,6 +2284,30 @@ async function runInnerBody(
       if (e instanceof HermesCaptureError) {
         return writeIndeterminate({
           finalReason: `Hermes session export failed: ${e.message}`,
+          gauntlet,
+          checks: pre.records,
+          error: { stage: 'capture', message: e.message },
+        });
+      }
+      throw e;
+    }
+  }
+
+  // dsh: after gauntlet exits, decompress the NEW sessions into the file-diffed
+  // session-log dir so the generic capture can see them. A DshCaptureError ->
+  // capture indeterminate carrying the gauntlet layer.
+  let dshExportedPaths: readonly string[] = [];
+  if (cfg.normalizer === 'dsh') {
+    try {
+      dshExportedPaths = exportDshSessions({
+        dshHome: configDir,
+        exportDir: logDir,
+        snapshot: dshSessionSnapshot,
+      });
+    } catch (e: unknown) {
+      if (e instanceof DshCaptureError) {
+        return writeIndeterminate({
+          finalReason: `DSH session export failed: ${e.message}`,
           gauntlet,
           checks: pre.records,
           error: { stage: 'capture', message: e.message },
@@ -2431,6 +2510,27 @@ async function runInnerBody(
       error: {
         stage: 'capture',
         message: 'Hermes export/capture snapshot mismatch',
+      },
+    });
+  }
+
+  // dsh export/capture snapshot mismatch, same rationale as opencode's and
+  // hermes's: the export wrote session files but the file-diff capture saw none
+  // as new — an export-snapshot timing problem rather than a genuinely empty run.
+  if (
+    cfg.normalizer === 'dsh' &&
+    capture.sourceLogs.length === 0 &&
+    dshExportedPaths.length > 0
+  ) {
+    return writeIndeterminate({
+      finalReason:
+        'DSH exported session files, but file-diff capture did not ' +
+        'see them as new; check export snapshot timing',
+      gauntlet,
+      checks: pre.records,
+      error: {
+        stage: 'capture',
+        message: 'DSH export/capture snapshot mismatch',
       },
     });
   }

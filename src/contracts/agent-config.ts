@@ -16,6 +16,7 @@ const KNOWN_RUNTIME_FAMILIES: ReadonlySet<string> = new Set([
   'claude',
   'codex',
   'copilot',
+  'dsh',
   'fake',
   'gemini',
   'hermes',
